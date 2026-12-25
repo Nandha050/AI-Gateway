@@ -11,7 +11,7 @@ from fastapi import status
 
 from app.core.config import Settings
 from app.core.errors import ProviderError
-from app.providers.base import BaseLLMProvider, ProviderMetadata
+from app.providers.base import BaseLLMProvider, ProviderMetadata, parse_retry_after
 from app.schemas.chat import (
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -20,6 +20,10 @@ from app.schemas.chat import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseMessage,
+    ToolCall,
+    ToolCallDelta,
+    ToolCallFunction,
+    ToolCallFunctionDelta,
     UsageInfo,
 )
 from app.utils.ids import new_completion_id
@@ -55,6 +59,9 @@ class OpenAIProvider(BaseLLMProvider):
             _OPENAI_MODEL_PREFIXES
         )
 
+    def is_configured(self) -> bool:
+        return bool(self._api_key)
+
     def _ensure_configured(self) -> None:
         if not self._api_key:
             raise ProviderError(
@@ -77,12 +84,26 @@ class OpenAIProvider(BaseLLMProvider):
         *,
         stream: bool,
     ) -> dict[str, Any]:
+        messages: list[dict[str, Any]] = []
+        for message in request.messages:
+            item: dict[str, Any] = {"role": message.role}
+            if message.content is not None:
+                item["content"] = message.content
+            elif message.tool_calls:
+                item["content"] = None
+            else:
+                item["content"] = ""
+            if message.tool_calls:
+                item["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in message.tool_calls]
+            if message.tool_call_id:
+                item["tool_call_id"] = message.tool_call_id
+            if message.name:
+                item["name"] = message.name
+            messages.append(item)
+
         payload: dict[str, Any] = {
             "model": request.model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
+            "messages": messages,
             "stream": stream,
         }
         if request.temperature is not None:
@@ -91,6 +112,14 @@ class OpenAIProvider(BaseLLMProvider):
             payload["max_tokens"] = request.max_tokens
         if request.stop is not None:
             payload["stop"] = request.stop
+        if request.tools:
+            payload["tools"] = [tool.model_dump(exclude_none=True) for tool in request.tools]
+        if request.tool_choice is not None:
+            payload["tool_choice"] = (
+                request.tool_choice
+                if isinstance(request.tool_choice, str)
+                else request.tool_choice.model_dump(exclude_none=True)
+            )
         if stream:
             payload["stream_options"] = {"include_usage": True}
         return payload
@@ -132,6 +161,7 @@ class OpenAIProvider(BaseLLMProvider):
             status_code=mapped_status,
             error_type=error_type,
             code=code,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
         )
 
     @staticmethod
@@ -155,15 +185,33 @@ class OpenAIProvider(BaseLLMProvider):
         choices: list[ChatCompletionChoice] = []
         for idx, item in enumerate(data.get("choices") or []):
             msg = item.get("message") or {}
-            content = msg.get("content") or ""
+            raw_tool_calls = msg.get("tool_calls") or []
+            parsed_tool_calls = [
+                ToolCall(
+                    id=str(tc.get("id") or f"call_{idx}_{tc_idx}"),
+                    type="function",
+                    function=ToolCallFunction(
+                        name=str((tc.get("function") or {}).get("name") or ""),
+                        arguments=str((tc.get("function") or {}).get("arguments") or "{}"),
+                    ),
+                )
+                for tc_idx, tc in enumerate(raw_tool_calls)
+            ] or None
+            content = msg.get("content")
+            if content is None and not parsed_tool_calls:
+                content = ""
+            finish_reason = item.get("finish_reason") or (
+                "tool_calls" if parsed_tool_calls else "stop"
+            )
             choices.append(
                 ChatCompletionChoice(
                     index=int(item.get("index", idx)),
                     message=ChatCompletionResponseMessage(
                         role="assistant",
                         content=content,
+                        tool_calls=parsed_tool_calls,
                     ),
-                    finish_reason=item.get("finish_reason") or "stop",
+                    finish_reason=finish_reason,
                 )
             )
         if not choices:
@@ -194,10 +242,31 @@ class OpenAIProvider(BaseLLMProvider):
             delta_role = raw_delta.get("role")
             role = "assistant" if delta_role == "assistant" else None
             content = raw_delta.get("content")
+            raw_tc_deltas = raw_delta.get("tool_calls") or []
+            tc_deltas = [
+                ToolCallDelta(
+                    index=int(tc.get("index", tc_idx)),
+                    id=tc.get("id"),
+                    type="function" if tc.get("type") == "function" else None,
+                    function=(
+                        ToolCallFunctionDelta(
+                            name=(tc.get("function") or {}).get("name"),
+                            arguments=(tc.get("function") or {}).get("arguments"),
+                        )
+                        if isinstance(tc.get("function"), dict)
+                        else None
+                    ),
+                )
+                for tc_idx, tc in enumerate(raw_tc_deltas)
+            ] or None
             choices.append(
                 ChatCompletionChunkChoice(
                     index=int(item.get("index", idx)),
-                    delta=ChatCompletionDelta(role=role, content=content),
+                    delta=ChatCompletionDelta(
+                        role=role,
+                        content=content,
+                        tool_calls=tc_deltas,
+                    ),
                     finish_reason=item.get("finish_reason"),
                 )
             )

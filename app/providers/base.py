@@ -3,12 +3,36 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from app.schemas.chat import (
     ChatCompletionChunk,
     ChatCompletionRequest,
     ChatCompletionResponse,
 )
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Parse an HTTP Retry-After header (seconds or HTTP-date) into delay seconds."""
+    if not value:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        seconds = float(cleaned)
+        return max(0.0, seconds)
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(cleaned)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        delta = (target - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, delta)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -23,7 +47,8 @@ class BaseLLMProvider(ABC):
     """Common async contract implemented by every LLM provider adapter.
 
     All provider-specific request conversion, response parsing, usage metadata
-    extraction, streaming framing, and error normalization live inside adapters.
+    extraction, tool calling, streaming framing, and error normalization live
+    inside adapters.
     """
 
     @property
@@ -34,6 +59,10 @@ class BaseLLMProvider(ABC):
     @abstractmethod
     def supports_model(self, model: str) -> bool:
         """Return True if this adapter can serve the given model identifier."""
+
+    def is_configured(self) -> bool:
+        """Return True if the adapter has the credentials required for live calls."""
+        return True
 
     @abstractmethod
     async def chat_completion(

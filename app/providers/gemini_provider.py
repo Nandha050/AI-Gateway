@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -11,7 +12,7 @@ from fastapi import status
 
 from app.core.config import Settings
 from app.core.errors import ProviderError
-from app.providers.base import BaseLLMProvider, ProviderMetadata
+from app.providers.base import BaseLLMProvider, ProviderMetadata, parse_retry_after
 from app.schemas.chat import (
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -20,6 +21,10 @@ from app.schemas.chat import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseMessage,
+    ToolCall,
+    ToolCallDelta,
+    ToolCallFunction,
+    ToolCallFunctionDelta,
     UsageInfo,
 )
 from app.utils.ids import new_completion_id
@@ -63,6 +68,9 @@ class GeminiProvider(BaseLLMProvider):
             "gemini-"
         )
 
+    def is_configured(self) -> bool:
+        return bool(self._api_key)
+
     def _ensure_configured(self) -> None:
         if not self._api_key:
             raise ProviderError(
@@ -79,21 +87,87 @@ class GeminiProvider(BaseLLMProvider):
             "Content-Type": "application/json",
         }
 
+    @classmethod
+    def _sanitize_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not isinstance(schema, dict):
+            return None
+        unsupported = {"$schema", "additionalProperties", "$id", "title"}
+        cleaned: dict[str, Any] = {}
+        for key, value in schema.items():
+            if key in unsupported:
+                continue
+            if key == "properties" and isinstance(value, dict):
+                cleaned[key] = {
+                    prop_name: cls._sanitize_schema(prop_schema) or prop_schema
+                    for prop_name, prop_schema in value.items()
+                }
+            elif key == "items" and isinstance(value, dict):
+                cleaned[key] = cls._sanitize_schema(value) or value
+            else:
+                cleaned[key] = value
+        return cleaned
+
     def _build_payload(self, request: ChatCompletionRequest) -> dict[str, Any]:
         system_parts: list[str] = []
         contents: list[dict[str, Any]] = []
+        call_id_to_name: dict[str, str] = {}
 
         for message in request.messages:
             if message.role == "system":
                 if message.content:
                     system_parts.append(message.content)
             elif message.role == "assistant":
+                parts: list[dict[str, Any]] = []
+                if message.content:
+                    parts.append({"text": message.content})
+                for tc in message.tool_calls or []:
+                    call_id_to_name[tc.id] = tc.function.name
+                    try:
+                        parsed_args = json.loads(tc.function.arguments or "{}")
+                    except ValueError:
+                        parsed_args = {}
+                    parts.append(
+                        {
+                            "functionCall": {
+                                "name": tc.function.name,
+                                "args": parsed_args if isinstance(parsed_args, dict) else {},
+                            }
+                        }
+                    )
+                if parts:
+                    contents.append({"role": "model", "parts": parts})
+            elif message.role == "tool":
+                fn_name = (
+                    message.name
+                    or (call_id_to_name.get(message.tool_call_id) if message.tool_call_id else None)
+                    or "tool_response"
+                )
+                raw_content = message.content or ""
+                try:
+                    parsed_result = json.loads(raw_content)
+                    response_obj = (
+                        parsed_result
+                        if isinstance(parsed_result, dict)
+                        else {"result": parsed_result}
+                    )
+                except ValueError:
+                    response_obj = {"result": raw_content}
                 contents.append(
-                    {"role": "model", "parts": [{"text": message.content}]}
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "functionResponse": {
+                                    "name": fn_name,
+                                    "response": response_obj,
+                                }
+                            }
+                        ],
+                    }
                 )
             else:
                 contents.append(
-                    {"role": "user", "parts": [{"text": message.content}]}
+                    {"role": "user", "parts": [{"text": message.content or ""}]}
                 )
 
         if not contents:
@@ -104,6 +178,33 @@ class GeminiProvider(BaseLLMProvider):
             payload["systemInstruction"] = {
                 "parts": [{"text": "\n\n".join(system_parts)}]
             }
+
+        if request.tools:
+            declarations: list[dict[str, Any]] = []
+            for tool in request.tools:
+                decl: dict[str, Any] = {"name": tool.function.name}
+                if tool.function.description:
+                    decl["description"] = tool.function.description
+                sanitized_params = self._sanitize_schema(tool.function.parameters)
+                if sanitized_params:
+                    decl["parameters"] = sanitized_params
+                declarations.append(decl)
+            payload["tools"] = [{"functionDeclarations": declarations}]
+
+        if request.tool_choice is not None:
+            if request.tool_choice == "none":
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            elif request.tool_choice == "required":
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "ANY"}}
+            elif request.tool_choice == "auto":
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+            else:
+                payload["toolConfig"] = {
+                    "functionCallingConfig": {
+                        "mode": "ANY",
+                        "allowedFunctionNames": [request.tool_choice.function.name],
+                    }
+                }
 
         generation_config: dict[str, Any] = {}
         if request.temperature is not None:
@@ -155,6 +256,7 @@ class GeminiProvider(BaseLLMProvider):
             status_code=mapped_status,
             error_type=error_type,
             code=code,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
         )
 
     @staticmethod
@@ -166,6 +268,29 @@ class GeminiProvider(BaseLLMProvider):
             for part in parts
             if isinstance(part, dict) and part.get("text") is not None
         )
+
+    @staticmethod
+    def _extract_tool_calls(candidate: dict[str, Any]) -> list[ToolCall] | None:
+        content = candidate.get("content") or {}
+        parts = content.get("parts") or []
+        calls: list[ToolCall] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            fn_call = part.get("functionCall")
+            if not isinstance(fn_call, dict):
+                continue
+            fn_name = str(fn_call.get("name") or "")
+            raw_args = fn_call.get("args")
+            args_json = json.dumps(raw_args if isinstance(raw_args, dict) else {})
+            calls.append(
+                ToolCall(
+                    id=f"call_{uuid.uuid4().hex[:16]}",
+                    type="function",
+                    function=ToolCallFunction(name=fn_name, arguments=args_json),
+                )
+            )
+        return calls or None
 
     @staticmethod
     def _map_finish_reason(raw_reason: str | None) -> str | None:
@@ -196,13 +321,20 @@ class GeminiProvider(BaseLLMProvider):
         choices: list[ChatCompletionChoice] = []
         for idx, candidate in enumerate(data.get("candidates") or []):
             text = self._extract_text(candidate)
-            finish_reason = self._map_finish_reason(candidate.get("finishReason")) or "stop"
+            tool_calls = self._extract_tool_calls(candidate)
+            finish_reason = (
+                "tool_calls"
+                if tool_calls
+                else (self._map_finish_reason(candidate.get("finishReason")) or "stop")
+            )
+            content: str | None = text if text else (None if tool_calls else "")
             choices.append(
                 ChatCompletionChoice(
                     index=int(candidate.get("index", idx)),
                     message=ChatCompletionResponseMessage(
                         role="assistant",
-                        content=text,
+                        content=content,
+                        tool_calls=tool_calls,
                     ),
                     finish_reason=finish_reason,
                 )
@@ -230,11 +362,34 @@ class GeminiProvider(BaseLLMProvider):
         model: str,
         created: int,
         sent_role: bool,
-    ) -> tuple[ChatCompletionChunk, bool]:
+        tool_call_index_offset: int = 0,
+    ) -> tuple[ChatCompletionChunk, bool, int]:
         choices: list[ChatCompletionChunkChoice] = []
+        next_tc_index = tool_call_index_offset
         for idx, candidate in enumerate(data.get("candidates") or []):
             text = self._extract_text(candidate)
-            finish_reason = self._map_finish_reason(candidate.get("finishReason"))
+            tool_calls = self._extract_tool_calls(candidate)
+            tc_deltas: list[ToolCallDelta] | None = None
+            if tool_calls:
+                tc_deltas = []
+                for tc in tool_calls:
+                    tc_deltas.append(
+                        ToolCallDelta(
+                            index=next_tc_index,
+                            id=tc.id,
+                            type="function",
+                            function=ToolCallFunctionDelta(
+                                name=tc.function.name,
+                                arguments=tc.function.arguments,
+                            ),
+                        )
+                    )
+                    next_tc_index += 1
+            finish_reason = (
+                "tool_calls"
+                if tool_calls
+                else self._map_finish_reason(candidate.get("finishReason"))
+            )
             delta_role = "assistant" if not sent_role else None
             if delta_role is not None:
                 sent_role = True
@@ -244,6 +399,7 @@ class GeminiProvider(BaseLLMProvider):
                     delta=ChatCompletionDelta(
                         role=delta_role,  # type: ignore[arg-type]
                         content=text if text else None,
+                        tool_calls=tc_deltas,
                     ),
                     finish_reason=finish_reason,
                 )
@@ -257,7 +413,7 @@ class GeminiProvider(BaseLLMProvider):
             choices=choices,
             usage=usage,
         )
-        return chunk, sent_role
+        return chunk, sent_role, next_tc_index
 
     async def chat_completion(
         self,
@@ -355,6 +511,7 @@ class GeminiProvider(BaseLLMProvider):
 
         async def _iter_chunks() -> AsyncIterator[ChatCompletionChunk]:
             sent_role = False
+            tc_index_offset = 0
             try:
                 async for line in response.aiter_lines():
                     if not line:
@@ -386,12 +543,13 @@ class GeminiProvider(BaseLLMProvider):
                             status_code=status.HTTP_502_BAD_GATEWAY,
                             code="provider_stream_error",
                         )
-                    chunk, sent_role = self._parse_stream_event(
+                    chunk, sent_role, tc_index_offset = self._parse_stream_event(
                         data=data,
                         stream_id=stream_id,
                         model=request.model,
                         created=created,
                         sent_role=sent_role,
+                        tool_call_index_offset=tc_index_offset,
                     )
                     if chunk.choices or chunk.usage is not None:
                         yield chunk
