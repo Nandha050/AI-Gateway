@@ -46,3 +46,4 @@ docker-compose.override.yml
 # Frontend build output & dependencies
 frontend/node_modules/
 frontend/dist/
+*.tsbuildinfo
