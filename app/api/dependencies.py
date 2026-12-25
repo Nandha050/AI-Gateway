@@ -19,7 +19,10 @@ from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.router import GatewayRouter
 from app.providers.registry import ProviderRegistry
 from app.services.api_key_service import ApiKeyService
+from app.services.budget_service import BudgetService
+from app.services.cost_calculation_service import CostCalculationService
 from app.services.gateway_service import GatewayService
+from app.services.rate_limit_service import RateLimitService
 from app.services.team_service import TeamService
 
 
@@ -61,6 +64,18 @@ def get_gateway_router(request: Request) -> GatewayRouter:
 
 def get_gateway_orchestrator(request: Request) -> GatewayOrchestrator:
     return request.app.state.gateway_orchestrator
+
+
+def get_cost_service(request: Request) -> CostCalculationService:
+    return request.app.state.cost_service
+
+
+def get_budget_service(request: Request) -> BudgetService:
+    return request.app.state.budget_service
+
+
+def get_rate_limit_service(request: Request) -> RateLimitService:
+    return request.app.state.rate_limit_service
 
 
 async def get_db_session(

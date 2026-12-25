@@ -9,7 +9,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import chat, health, providers, routing, teams
+from app.api.routes import (
+    budgets,
+    chat,
+    health,
+    pricing,
+    providers,
+    rate_limits,
+    routing,
+    teams,
+    usage,
+)
 from app.core.config import Settings, get_settings
 from app.core.errors import GatewayError
 from app.core.logging import configure_logging
@@ -25,6 +35,10 @@ from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.providers.registry import ProviderRegistry
+from app.services.budget_service import BudgetService
+from app.services.cost_calculation_service import CostCalculationService
+from app.services.rate_limit_service import InMemoryRateLimitBackend, RateLimitService
+from app.services.token_usage_service import TokenUsageService
 from app.services.tool_call_service import ToolCallService
 
 logger = logging.getLogger(__name__)
@@ -54,6 +68,7 @@ def create_app(
     model_catalog: ModelCatalog | None = None,
     circuit_breaker: CircuitBreaker | None = None,
     retry_policy: RetryPolicy | None = None,
+    rate_limit_service: RateLimitService | None = None,
 ) -> FastAPI:
     """Application factory enabling clean configuration and test isolation."""
     resolved_settings = settings or get_settings()
@@ -103,6 +118,39 @@ def create_app(
 
         resolved_catalog = model_catalog or ModelCatalog.from_settings(resolved_settings)
         resolved_retry = retry_policy or RetryPolicy.from_settings(resolved_settings)
+        resolved_cost = CostCalculationService.from_settings(
+            resolved_settings, resolved_catalog
+        )
+        resolved_budget = BudgetService(
+            reservation_ttl_seconds=resolved_settings.budget_reservation_ttl_seconds
+        )
+        resolved_token_usage = TokenUsageService()
+
+        if rate_limit_service is not None:
+            resolved_rate_limit = rate_limit_service
+        elif owns_redis:
+            resolved_rate_limit = RateLimitService.from_redis(
+                app.state.redis_manager,
+                resolved_settings,
+            )
+        else:
+            resolved_rate_limit = RateLimitService(
+                backend=InMemoryRateLimitBackend(),
+                default_rpm_limit=resolved_settings.default_api_key_rpm_limit,
+                fail_open=resolved_settings.rate_limit_fail_open,
+            )
+
+        if db_ok:
+            try:
+                async with app.state.db_manager.session_factory() as session:
+                    await resolved_cost.ensure_default_pricing_seeded(session)
+                    await resolved_budget.recover_expired_reservations(session)
+            except Exception as exc:
+                logger.warning(
+                    "Pricing seed / reservation recovery skipped on startup: %s",
+                    exc,
+                )
+
         resolved_router = GatewayRouter(
             registry=app.state.provider_registry,
             catalog=resolved_catalog,
@@ -111,6 +159,10 @@ def create_app(
         )
         app.state.model_catalog = resolved_catalog
         app.state.circuit_breaker = resolved_cb
+        app.state.cost_service = resolved_cost
+        app.state.budget_service = resolved_budget
+        app.state.token_usage_service = resolved_token_usage
+        app.state.rate_limit_service = resolved_rate_limit
         app.state.gateway_router = resolved_router
         app.state.gateway_orchestrator = GatewayOrchestrator(
             registry=app.state.provider_registry,
@@ -120,6 +172,10 @@ def create_app(
             circuit_breaker=resolved_cb,
             tool_call_service=ToolCallService(),
             settings=resolved_settings,
+            db_manager=app.state.db_manager,
+            cost_service=resolved_cost,
+            budget_service=resolved_budget,
+            token_usage_service=resolved_token_usage,
         )
 
         logger.info(
@@ -145,7 +201,7 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
-        description="Enterprise-grade LLM Gateway (Phase 2: Gateway & Routing Engine).",
+        description="Enterprise-grade LLM Gateway (Phase 3: Cost Management).",
         lifespan=lifespan,
     )
 
@@ -154,15 +210,20 @@ def create_app(
             CORSMiddleware,
             allow_origins=resolved_settings.cors_origin_list,
             allow_credentials=False,
-            allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "X-Tomato-Strategy", "X-Tomato-Chaos"],
             expose_headers=[
+                "X-Tomato-Request-Id",
                 "X-Tomato-Provider",
                 "X-Tomato-Model",
                 "X-Tomato-Strategy",
                 "X-Tomato-Attempts",
                 "X-Tomato-Fallback-Used",
                 "X-Tomato-Chaos-Triggered",
+                "X-RateLimit-Limit",
+                "X-RateLimit-Remaining",
+                "X-RateLimit-Reset",
+                "Retry-After",
             ],
         )
 
@@ -174,6 +235,7 @@ def create_app(
         return JSONResponse(
             status_code=exc.status_code,
             content=exc.to_payload(),
+            headers=exc.headers or None,
         )
 
     @app.exception_handler(HTTPException)
@@ -234,6 +296,10 @@ def create_app(
     app.include_router(health.router)
     app.include_router(chat.router)
     app.include_router(routing.router)
+    app.include_router(usage.router)
+    app.include_router(budgets.router)
+    app.include_router(rate_limits.router)
+    app.include_router(pricing.router)
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

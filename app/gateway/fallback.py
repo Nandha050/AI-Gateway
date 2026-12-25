@@ -25,6 +25,7 @@ class ExecutionTrace:
 
     strategy: str
     is_auto: bool
+    request_id: str = ""
     selected_provider: str = ""
     selected_model: str = ""
     attempts: list[AttemptRecord] = field(default_factory=list)
@@ -35,7 +36,7 @@ class ExecutionTrace:
         return [record.provider for record in self.attempts]
 
     def to_headers(self) -> dict[str, str]:
-        return {
+        headers = {
             "X-Tomato-Provider": self.selected_provider,
             "X-Tomato-Model": self.selected_model,
             "X-Tomato-Strategy": self.strategy,
@@ -43,6 +44,9 @@ class ExecutionTrace:
             "X-Tomato-Fallback-Used": "true" if self.fallback_used else "false",
             "X-Tomato-Chaos-Triggered": "true" if self.chaos_triggered else "false",
         }
+        if self.request_id:
+            headers["X-Tomato-Request-Id"] = self.request_id
+        return headers
 
 
 def select_next_provider_candidate(
