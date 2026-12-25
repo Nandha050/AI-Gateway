@@ -9,6 +9,7 @@ SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(Bearer\s+)[^\s\"']+", re.IGNORECASE),
     re.compile(r"(tai_[A-Za-z0-9_\-]{6,})"),
     re.compile(r"(sk-[A-Za-z0-9_\-]{8,})"),
+    re.compile(r"(gsk_[A-Za-z0-9_\-]{8,})"),
     re.compile(r"(AIza[0-9A-Za-z_\-]{10,})"),
     re.compile(r"(x-goog-api-key['\"]?\s*[:=]\s*['\"]?)[^\s,'\"\}]+", re.IGNORECASE),
 )

@@ -55,6 +55,14 @@ class Settings(BaseSettings):
         alias="GEMINI_BASE_URL",
     )
 
+    # Groq (optional OpenAI-compatible provider; no hardcoded model default)
+    groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
+    groq_model: str = Field(default="", alias="GROQ_MODEL")
+    groq_base_url: str = Field(
+        default="https://api.groq.com/openai/v1",
+        alias="GROQ_BASE_URL",
+    )
+
     # HTTP Client
     request_timeout_seconds: float = Field(
         default=60.0,
@@ -97,7 +105,7 @@ class Settings(BaseSettings):
             raise ValueError(f"Unsupported LOG_LEVEL: {value}")
         return level
 
-    @field_validator("openai_base_url", "gemini_base_url")
+    @field_validator("openai_base_url", "gemini_base_url", "groq_base_url")
     @classmethod
     def strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -113,6 +121,10 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.environment == "development"
+
+    @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key.strip() and self.groq_model.strip())
 
 
 @lru_cache(maxsize=1)
