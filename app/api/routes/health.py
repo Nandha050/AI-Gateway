@@ -5,11 +5,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
-from app.api.dependencies import get_app_settings, get_db_manager, get_redis_manager
+from app.api.dependencies import (
+    get_app_settings,
+    get_circuit_breaker,
+    get_db_manager,
+    get_provider_registry,
+    get_redis_manager,
+)
 from app.core.config import Settings
 from app.core.redis import RedisManager
 from app.database.connection import DatabaseManager
+from app.gateway.circuit_breaker import CircuitBreaker
+from app.providers.registry import ProviderRegistry
 from app.schemas.health import DependencyStatus, HealthResponse, ReadinessResponse
+from app.schemas.routing import ProviderHealthItem, ProviderHealthResponse
 
 router = APIRouter(tags=["Health"])
 
@@ -59,3 +68,32 @@ async def readiness_check(
         status_code=status.HTTP_200_OK if all_ready else status.HTTP_503_SERVICE_UNAVAILABLE,
         content=payload.model_dump(),
     )
+
+
+@router.get("/health/providers", response_model=ProviderHealthResponse)
+async def providers_health(
+    registry: Annotated[ProviderRegistry, Depends(get_provider_registry)],
+    circuit_breaker: Annotated[CircuitBreaker, Depends(get_circuit_breaker)],
+) -> ProviderHealthResponse:
+    """Safe provider availability and circuit-breaker status (no credentials exposed)."""
+    items: list[ProviderHealthItem] = []
+    for name in registry.list_providers():
+        provider = registry.get_by_name(name)
+        configured = bool(provider is not None and provider.is_configured())
+        snap = await circuit_breaker.get_status(name)
+        available = configured and await circuit_breaker.is_available(name)
+        items.append(
+            ProviderHealthItem(
+                name=name,
+                configured=configured,
+                registered=True,
+                available=available,
+                circuit_state=snap.state.value,
+                default_model=(
+                    provider.metadata.default_model
+                    if provider is not None and provider.metadata.default_model
+                    else None
+                ),
+            )
+        )
+    return ProviderHealthResponse(providers=items)

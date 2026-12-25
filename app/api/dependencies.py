@@ -13,6 +13,10 @@ from app.core.redis import RedisManager
 from app.core.security import extract_bearer_token
 from app.database.connection import DatabaseManager
 from app.database.models import ApiKey, Team
+from app.gateway.circuit_breaker import CircuitBreaker
+from app.gateway.model_catalog import ModelCatalog
+from app.gateway.orchestrator import GatewayOrchestrator
+from app.gateway.router import GatewayRouter
 from app.providers.registry import ProviderRegistry
 from app.services.api_key_service import ApiKeyService
 from app.services.gateway_service import GatewayService
@@ -43,6 +47,22 @@ def get_provider_registry(request: Request) -> ProviderRegistry:
     return request.app.state.provider_registry
 
 
+def get_model_catalog(request: Request) -> ModelCatalog:
+    return request.app.state.model_catalog
+
+
+def get_circuit_breaker(request: Request) -> CircuitBreaker:
+    return request.app.state.circuit_breaker
+
+
+def get_gateway_router(request: Request) -> GatewayRouter:
+    return request.app.state.gateway_router
+
+
+def get_gateway_orchestrator(request: Request) -> GatewayOrchestrator:
+    return request.app.state.gateway_orchestrator
+
+
 async def get_db_session(
     db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
 ) -> AsyncGenerator[AsyncSession, None]:
@@ -64,9 +84,9 @@ def get_api_key_service(
 
 
 def get_gateway_service(
-    registry: Annotated[ProviderRegistry, Depends(get_provider_registry)],
+    orchestrator: Annotated[GatewayOrchestrator, Depends(get_gateway_orchestrator)],
 ) -> GatewayService:
-    return GatewayService(registry)
+    return GatewayService(orchestrator)
 
 
 async def get_authenticated_context(

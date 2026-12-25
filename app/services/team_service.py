@@ -38,6 +38,7 @@ class TeamService:
             name=payload.name,
             slug=slug,
             status=TeamStatus.ACTIVE.value,
+            routing_policy=payload.routing_policy,
         )
         self._session.add(team)
         try:
@@ -73,6 +74,17 @@ class TeamService:
     async def set_team_status(self, team_id: uuid.UUID, status: TeamStatus) -> Team:
         team = await self.require_team(team_id)
         team.status = status.value
+        await self._session.commit()
+        await self._session.refresh(team)
+        return team
+
+    async def set_routing_policy(
+        self,
+        team_id: uuid.UUID,
+        routing_policy: str | None,
+    ) -> Team:
+        team = await self.require_team(team_id)
+        team.routing_policy = routing_policy
         await self._session.commit()
         await self._session.refresh(team)
         return team

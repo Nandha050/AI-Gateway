@@ -6,19 +6,26 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import chat, health, providers, teams
+from app.api.routes import chat, health, providers, routing, teams
 from app.core.config import Settings, get_settings
 from app.core.errors import GatewayError
 from app.core.logging import configure_logging
 from app.core.redis import RedisManager
 from app.database.connection import DatabaseManager
+from app.gateway.circuit_breaker import CircuitBreaker, InMemoryCircuitBreakerBackend
+from app.gateway.model_catalog import ModelCatalog
+from app.gateway.orchestrator import GatewayOrchestrator
+from app.gateway.retry import RetryPolicy
+from app.gateway.router import GatewayRouter
 from app.providers.base import BaseLLMProvider
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.providers.registry import ProviderRegistry
+from app.services.tool_call_service import ToolCallService
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +51,9 @@ def create_app(
     db_manager: DatabaseManager | None = None,
     redis_manager: RedisManager | None = None,
     provider_registry: ProviderRegistry | None = None,
+    model_catalog: ModelCatalog | None = None,
+    circuit_breaker: CircuitBreaker | None = None,
+    retry_policy: RetryPolicy | None = None,
 ) -> FastAPI:
     """Application factory enabling clean configuration and test isolation."""
     resolved_settings = settings or get_settings()
@@ -76,12 +86,49 @@ def create_app(
         if owns_redis:
             await app.state.redis_manager.connect()
 
+        if circuit_breaker is not None:
+            resolved_cb = circuit_breaker
+        elif owns_redis:
+            resolved_cb = CircuitBreaker.from_redis(
+                app.state.redis_manager,
+                resolved_settings,
+            )
+        else:
+            resolved_cb = CircuitBreaker(
+                backend=InMemoryCircuitBreakerBackend(),
+                failure_threshold=resolved_settings.circuit_breaker_failure_threshold,
+                recovery_timeout=resolved_settings.circuit_breaker_recovery_timeout,
+                half_open_requests=resolved_settings.circuit_breaker_half_open_requests,
+            )
+
+        resolved_catalog = model_catalog or ModelCatalog.from_settings(resolved_settings)
+        resolved_retry = retry_policy or RetryPolicy.from_settings(resolved_settings)
+        resolved_router = GatewayRouter(
+            registry=app.state.provider_registry,
+            catalog=resolved_catalog,
+            circuit_breaker=resolved_cb,
+            default_strategy=resolved_settings.gateway_default_routing_strategy,
+        )
+        app.state.model_catalog = resolved_catalog
+        app.state.circuit_breaker = resolved_cb
+        app.state.gateway_router = resolved_router
+        app.state.gateway_orchestrator = GatewayOrchestrator(
+            registry=app.state.provider_registry,
+            catalog=resolved_catalog,
+            router=resolved_router,
+            retry_policy=resolved_retry,
+            circuit_breaker=resolved_cb,
+            tool_call_service=ToolCallService(),
+            settings=resolved_settings,
+        )
+
         logger.info(
-            "Started %s v%s (env=%s, providers=%s)",
+            "Started %s v%s (env=%s, providers=%s, chaos=%s)",
             resolved_settings.app_name,
             resolved_settings.app_version,
             resolved_settings.environment,
             ",".join(app.state.provider_registry.list_providers()),
+            resolved_settings.tomato_chaos_enabled,
         )
 
         try:
@@ -98,9 +145,26 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
-        description="Enterprise-grade LLM Gateway (Phase 1 Foundation).",
+        description="Enterprise-grade LLM Gateway (Phase 2: Gateway & Routing Engine).",
         lifespan=lifespan,
     )
+
+    if resolved_settings.cors_origin_list:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=resolved_settings.cors_origin_list,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-Tomato-Strategy", "X-Tomato-Chaos"],
+            expose_headers=[
+                "X-Tomato-Provider",
+                "X-Tomato-Model",
+                "X-Tomato-Strategy",
+                "X-Tomato-Attempts",
+                "X-Tomato-Fallback-Used",
+                "X-Tomato-Chaos-Triggered",
+            ],
+        )
 
     @app.exception_handler(GatewayError)
     async def handle_gateway_error(
@@ -169,6 +233,7 @@ def create_app(
 
     app.include_router(health.router)
     app.include_router(chat.router)
+    app.include_router(routing.router)
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

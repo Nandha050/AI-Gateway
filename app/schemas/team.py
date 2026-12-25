@@ -5,6 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.config import RoutingStrategyName
 from app.database.models import ApiKeyStatus, TeamStatus
 
 
@@ -18,6 +19,7 @@ class TeamCreate(BaseModel):
         max_length=128,
         pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
     )
+    routing_policy: RoutingStrategyName | None = None
 
     @field_validator("name")
     @classmethod
@@ -37,6 +39,7 @@ class TeamResponse(BaseModel):
     name: str
     slug: str
     status: TeamStatus
+    routing_policy: RoutingStrategyName | None = None
     created_at: datetime
     updated_at: datetime
 
