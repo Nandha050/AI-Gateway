@@ -1,0 +1,347 @@
+# Tomato AI Platform
+
+Enterprise-grade LLM Gateway (**Phase 1: Project Foundation and Core Gateway**).
+
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI** and **Google Gemini**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, and real unbuffered Server-Sent Events (SSE) streaming.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["Client Application"] -->|"Authorization: Bearer tai_..."| API["FastAPI Gateway<br/>POST /v1/chat/completions"]
+
+    subgraph Core["Tomato AI Platform"]
+        Auth["API Key Auth<br/>(SHA-256 + Pepper)"]
+        Gateway["Gateway Service<br/>(Non-streaming & SSE)"]
+        Registry["Provider Registry<br/>(Model Resolution)"]
+        OpenAIAdapter["OpenAI Adapter<br/>(httpx async)"]
+        GeminiAdapter["Gemini Adapter<br/>(httpx async)"]
+    end
+
+    API --> Auth
+    Auth --> DB[("PostgreSQL<br/>teams, api_keys")]
+    API --> Gateway
+    Gateway --> Registry
+    Registry --> OpenAIAdapter
+    Registry --> GeminiAdapter
+
+    OpenAIAdapter --> OpenAI["OpenAI API"]
+    GeminiAdapter --> Gemini["Google Gemini API"]
+
+    Health["GET /health/ready"] --> DB
+    Health --> Redis[("Redis<br/>Readiness & Future State")]
+```
+
+### Project Structure
+
+```text
+├── app/
+│   ├── main.py                  # FastAPI application factory and lifespan
+│   ├── core/
+│   │   ├── config.py            # Pydantic v2 settings and startup validation
+│   │   ├── security.py          # CSPRNG key generation, SHA-256 hashing, Bearer parsing
+│   │   ├── logging.py           # Structured logging with secret redaction filter
+│   │   ├── redis.py             # Async Redis connection manager
+│   │   └── errors.py            # Domain exceptions and OpenAI-compatible error payloads
+│   ├── api/
+│   │   ├── dependencies.py      # Shared DI (DB session, auth context, services)
+│   │   └── routes/
+│   │       ├── health.py        # GET /health, GET /health/ready
+│   │       ├── chat.py          # POST /v1/chat/completions (JSON + SSE)
+│   │       └── teams.py         # Development-only /internal/* team & key endpoints
+│   ├── database/
+│   │   ├── connection.py        # Async SQLAlchemy engine & session manager
+│   │   ├── models.py            # Team and ApiKey ORM models
+│   │   └── migrations/          # Alembic async migrations
+│   ├── schemas/
+│   │   ├── chat.py              # OpenAI-compatible request/response/chunk schemas
+│   │   ├── team.py              # Team and API key schemas
+│   │   └── health.py            # Health & readiness schemas
+│   ├── services/
+│   │   ├── team_service.py      # Team business logic
+│   │   ├── api_key_service.py   # API key issuance, verification, revocation
+│   │   └── gateway_service.py   # Provider orchestration & SSE framing
+│   ├── providers/
+│   │   ├── base.py              # BaseLLMProvider abstract contract
+│   │   ├── openai_provider.py   # Real OpenAI REST adapter
+│   │   ├── gemini_provider.py   # Real Google Gemini REST adapter
+│   │   └── registry.py          # Isolated model-to-provider resolution registry
+│   └── utils/
+│       └── ids.py               # UUID and chat completion ID helpers
+├── scripts/
+│   └── seed.py                  # Bootstrap team and API key CLI
+├── tests/
+│   ├── conftest.py
+│   ├── test_health.py
+│   ├── test_auth.py
+│   ├── test_teams.py
+│   ├── test_chat.py
+│   └── test_providers_integration.py
+├── alembic.ini
+├── docker-compose.yml
+├── Dockerfile
+├── pytest.ini
+├── requirements.txt
+└── .env.example
+```
+
+## Technology Stack
+
+- **Runtime**: Python 3.11+ (Docker uses Python 3.12-slim)
+- **Web Framework**: FastAPI + Uvicorn
+- **Database**: PostgreSQL 16 + SQLAlchemy 2.0 (async) + `asyncpg` + Alembic
+- **Cache / Readiness**: Redis 7 (async `redis.asyncio`)
+- **Validation & Config**: Pydantic v2 + `pydantic-settings`
+- **Provider HTTP Client**: `httpx` (async, unbuffered SSE streaming)
+- **Testing**: `pytest` + `pytest-asyncio` + `aiosqlite` (for isolated DB tests)
+- **Containers**: Docker & Docker Compose
+
+## Prerequisites
+
+- Docker and Docker Compose (recommended)
+- Or for local execution: Python 3.11+, PostgreSQL 16, Redis 7
+- Valid API credentials for at least one provider (`OPENAI_API_KEY` and/or `GEMINI_API_KEY`) to execute live LLM calls
+
+## Environment Setup
+
+Copy `.env.example` to `.env` and populate your provider keys and pepper:
+
+```bash
+cp .env.example .env
+```
+
+Generate a strong `API_KEY_PEPPER`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `APP_NAME` | No | `Tomato AI Platform` | Service display name |
+| `ENVIRONMENT` | No | `development` | `development`, `staging`, `production`, or `test` |
+| `DEBUG` | No | `true` | Must be `false` in `production` |
+| `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `DATABASE_URL` | Yes | `postgresql+asyncpg://...` | Async SQLAlchemy connection string |
+| `REDIS_URL` | Yes | `redis://localhost:6379/0` | Async Redis connection URL |
+| `OPENAI_API_KEY` | For OpenAI | `""` | OpenAI secret key |
+| `OPENAI_MODEL` | No | `gpt-4o-mini` | Default OpenAI model name |
+| `OPENAI_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI API base URL |
+| `GEMINI_API_KEY` | For Gemini | `""` | Google Gemini API key (sent via `x-goog-api-key`) |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Default Gemini model name |
+| `GEMINI_BASE_URL` | No | `https://generativelanguage.googleapis.com/v1beta` | Gemini API base URL |
+| `REQUEST_TIMEOUT_SECONDS` | No | `60.0` | Timeout applied to provider HTTP calls |
+| `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
+
+## Docker Setup
+
+Start PostgreSQL, Redis, and the FastAPI gateway (migrations run automatically on container startup):
+
+```bash
+docker compose up --build
+```
+
+Run detached:
+
+```bash
+docker compose up --build -d
+```
+
+Stop services:
+
+```bash
+docker compose down
+```
+
+Verify readiness:
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/health/ready
+```
+
+## Database Migrations
+
+Migrations are managed with Alembic using the async SQLAlchemy engine.
+
+Inside Docker Compose:
+
+```bash
+docker compose exec api alembic upgrade head
+```
+
+Locally (with PostgreSQL running and `DATABASE_URL` configured):
+
+```bash
+alembic upgrade head
+```
+
+Inspect SQL without executing against a database:
+
+```bash
+alembic upgrade head --sql
+```
+
+Rollback one migration:
+
+```bash
+alembic downgrade -1
+```
+
+## Team and API Key Creation
+
+Raw API keys are generated with `secrets.token_urlsafe(32)`, prefixed with `tai_`, displayed **only once**, and stored solely as SHA-256 hashes (with optional `API_KEY_PEPPER`).
+
+### Option 1: Seed Script (Recommended)
+
+Inside Docker Compose:
+
+```bash
+docker compose exec api python -m scripts.seed --team-name "Engineering" --key-name "dev-key"
+```
+
+Locally:
+
+```bash
+python -m scripts.seed --team-name "Engineering" --key-name "dev-key"
+```
+
+### Option 2: Development-Only Internal Endpoints
+
+When `ENVIRONMENT=development`, internal routes are mounted at `/internal`. They are **not mounted** in staging or production.
+
+Create a team:
+
+```bash
+curl -X POST http://localhost:8000/internal/teams \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Engineering", "slug": "engineering"}'
+```
+
+Create an API key for that team:
+
+```bash
+curl -X POST http://localhost:8000/internal/teams/<TEAM_ID>/api-keys \
+  -H "Content-Type: application/json" \
+  -d '{"name": "local-cli"}'
+```
+
+Revoke an API key:
+
+```bash
+curl -X POST http://localhost:8000/internal/api-keys/<API_KEY_ID>/revoke
+```
+
+## API Endpoints
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/health` | None | Liveness probe |
+| `GET` | `/health/ready` | None | Readiness probe (checks PostgreSQL and Redis) |
+| `POST` | `/v1/chat/completions` | Bearer API Key | OpenAI-compatible chat completions (JSON or SSE) |
+| `POST` | `/internal/teams` | Dev only | Create a team |
+| `POST` | `/internal/teams/{team_id}/api-keys` | Dev only | Generate a hashed API key (raw key shown once) |
+| `POST` | `/internal/api-keys/{key_id}/revoke` | Dev only | Revoke an API key |
+
+All errors follow an OpenAI-compatible structure:
+
+```json
+{
+  "error": {
+    "message": "The model 'unknown-model' is not supported by this gateway.",
+    "type": "invalid_request_error",
+    "param": "model",
+    "code": "model_not_found"
+  }
+}
+```
+
+## Example Requests
+
+Replace `YOUR_TOMATO_API_KEY` with the `tai_...` key printed by the seed script or internal creation endpoint.
+
+### OpenAI (Non-Streaming)
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_TOMATO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-4o-mini",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant."},
+      {"role": "user", "content": "Explain artificial intelligence in two sentences."}
+    ],
+    "temperature": 0.7,
+    "max_tokens": 200,
+    "stream": false
+  }'
+```
+
+### Google Gemini (Non-Streaming)
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_TOMATO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-2.5-flash",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant."},
+      {"role": "user", "content": "Explain artificial intelligence in two sentences."}
+    ],
+    "temperature": 0.7,
+    "max_tokens": 200,
+    "stream": false
+  }'
+```
+
+### Streaming (Server-Sent Events)
+
+Use `-N` with `curl` to disable output buffering:
+
+```bash
+curl -N -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_TOMATO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-4o-mini",
+    "messages": [
+      {"role": "user", "content": "Write a haiku about API gateways."}
+    ],
+    "stream": true
+  }'
+```
+
+Change `"model"` to `"gemini-2.5-flash"` to stream from Google Gemini using the exact same OpenAI-compatible SSE chunk format ending with `data: [DONE]`.
+
+## Running Tests
+
+Install dependencies (if running outside Docker):
+
+```bash
+pip install -r requirements.txt
+```
+
+Run isolated automated tests (no external API keys required):
+
+```bash
+pytest -m "not integration"
+```
+
+Run live provider integration tests (requires `OPENAI_API_KEY` and/or `GEMINI_API_KEY` exported in your environment):
+
+```bash
+pytest -m integration
+```
+
+## Known Limitations (Phase 1)
+
+By design, Phase 1 focuses strictly on the core gateway foundation and defers the following to future phases:
+
+- **Routing & resilience**: Model-to-provider selection is deterministic by model prefix/name. Intelligent routing (cost/latency/quality), automatic provider fallback, retries, and circuit breakers are not yet implemented.
+- **Usage controls**: Redis is wired for connectivity and readiness only. Per-team rate limiting, budgets, and token quotas are deferred.
+- **Caching & guardrails**: Semantic caching (embeddings/`pgvector`), PII redaction, and blocked-topic guardrails are not yet implemented.
+- **Observability & UI**: Asynchronous trace pipelines, prompt registries, evaluations, and admin dashboards are deferred.
+- **Authentication scope**: Only team-scoped Bearer API keys are supported; internal management endpoints are development-only rather than backed by full RBAC/SSO.
+- **Local Docker verification**: In environments without Docker Desktop running, container startup and live PostgreSQL/Redis integration must be verified on the target host.
