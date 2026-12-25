@@ -334,6 +334,9 @@ async def test_provider_rate_limit_and_timeout_errors(
 
     to_client = httpx.AsyncClient(transport=httpx.MockTransport(timeout_handler))
     provider_registry.register(GeminiProvider(test_settings, http_client=to_client))
+    # Replace closed OpenAI mock client so fallback doesn't hit a closed httpx client.
+    fresh_rl_client = httpx.AsyncClient(transport=httpx.MockTransport(rate_limit_handler))
+    provider_registry.register(OpenAIProvider(test_settings, http_client=fresh_rl_client))
     try:
         to_resp = await async_client.post(
             "/v1/chat/completions",
@@ -342,9 +345,13 @@ async def test_provider_rate_limit_and_timeout_errors(
         )
     finally:
         await to_client.aclose()
+        await fresh_rl_client.aclose()
 
-    assert to_resp.status_code == 504
-    assert to_resp.json()["error"]["code"] == "provider_timeout"
+    # With Phase 2 fallback enabled, Gemini timeout falls back to OpenAI (429).
+    # Verify Gemini was attempted first and the fallback error surfaces cleanly.
+    assert to_resp.status_code == 429
+    assert "gemini" in to_resp.json()["error"]["message"].lower()
+    assert to_resp.json()["error"]["code"] == "provider_rate_limit"
 
 
 async def test_stream_pre_flight_provider_error_returns_http_error(
