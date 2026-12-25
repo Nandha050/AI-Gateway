@@ -99,7 +99,7 @@ async def test_live_groq_completion_and_stream() -> None:
         req = ChatCompletionRequest(
             model=settings.groq_model,
             messages=[ChatMessage(role="user", content="Reply with the single word: pong")],
-            max_tokens=16,
+            max_tokens=256,
             temperature=0.0,
         )
         res = await provider.chat_completion(req)
