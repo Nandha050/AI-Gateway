@@ -1,17 +1,74 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-ChatRole = Literal["system", "user", "assistant"]
+ChatRole = Literal["system", "user", "assistant", "tool"]
+
+
+class FunctionDefinition(BaseModel):
+    """OpenAI-compatible function definition inside a tool declaration."""
+
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str | None = None
+    parameters: dict[str, Any] | None = None
+
+
+class ToolDefinition(BaseModel):
+    """OpenAI-compatible tool declaration."""
+
+    type: Literal["function"] = "function"
+    function: FunctionDefinition
+
+
+class ToolChoiceFunction(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+
+
+class ToolChoiceNamed(BaseModel):
+    type: Literal["function"] = "function"
+    function: ToolChoiceFunction
+
+
+ToolChoice = Literal["none", "auto", "required"] | ToolChoiceNamed
+
+
+class ToolCallFunction(BaseModel):
+    name: str
+    arguments: str
+
+
+class ToolCall(BaseModel):
+    """OpenAI-compatible tool call emitted by an assistant message."""
+
+    id: str
+    type: Literal["function"] = "function"
+    function: ToolCallFunction
+
+
+class ToolCallFunctionDelta(BaseModel):
+    name: str | None = None
+    arguments: str | None = None
+
+
+class ToolCallDelta(BaseModel):
+    """Streaming delta representing part of a tool call."""
+
+    index: int = 0
+    id: str | None = None
+    type: Literal["function"] | None = None
+    function: ToolCallFunctionDelta | None = None
 
 
 class ChatMessage(BaseModel):
     """Single message in an OpenAI-compatible chat request."""
 
     role: ChatRole
-    content: str = Field(..., min_length=0)
+    content: str | None = Field(default="")
+    tool_calls: list[ToolCall] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -23,6 +80,8 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=None, gt=0, le=128_000)
     stream: bool = False
     stop: str | list[str] | None = None
+    tools: list[ToolDefinition] | None = None
+    tool_choice: ToolChoice | None = None
 
     @field_validator("model")
     @classmethod
@@ -43,7 +102,8 @@ class UsageInfo(BaseModel):
 
 class ChatCompletionResponseMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
-    content: str
+    content: str | None = ""
+    tool_calls: list[ToolCall] | None = None
 
 
 class ChatCompletionChoice(BaseModel):
@@ -66,6 +126,7 @@ class ChatCompletionResponse(BaseModel):
 class ChatCompletionDelta(BaseModel):
     role: Literal["assistant"] | None = None
     content: str | None = None
+    tool_calls: list[ToolCallDelta] | None = None
 
 
 class ChatCompletionChunkChoice(BaseModel):

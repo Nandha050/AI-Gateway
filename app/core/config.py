@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production", "test"]
+RoutingStrategyName = Literal["cheapest", "fastest", "best_quality"]
 
 
 class Settings(BaseSettings):
@@ -71,6 +72,62 @@ class Settings(BaseSettings):
         alias="REQUEST_TIMEOUT_SECONDS",
     )
 
+    # Gateway Routing, Retry & Resilience (Phase 2)
+    gateway_default_routing_strategy: RoutingStrategyName = Field(
+        default="cheapest",
+        alias="GATEWAY_DEFAULT_ROUTING_STRATEGY",
+    )
+    gateway_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        alias="GATEWAY_MAX_RETRIES",
+    )
+    gateway_retry_base_delay: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=30.0,
+        alias="GATEWAY_RETRY_BASE_DELAY",
+    )
+    gateway_retry_max_delay: float = Field(
+        default=5.0,
+        ge=0.0,
+        le=120.0,
+        alias="GATEWAY_RETRY_MAX_DELAY",
+    )
+
+    # Circuit Breaker
+    circuit_breaker_failure_threshold: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        alias="CIRCUIT_BREAKER_FAILURE_THRESHOLD",
+    )
+    circuit_breaker_recovery_timeout: float = Field(
+        default=30.0,
+        gt=0.0,
+        le=3600.0,
+        alias="CIRCUIT_BREAKER_RECOVERY_TIMEOUT",
+    )
+    circuit_breaker_half_open_requests: int = Field(
+        default=1,
+        ge=1,
+        le=20,
+        alias="CIRCUIT_BREAKER_HALF_OPEN_REQUESTS",
+    )
+
+    # Chaos Testing (disabled by default; enable only for controlled evaluation)
+    tomato_chaos_enabled: bool = Field(
+        default=False,
+        alias="TOMATO_CHAOS_ENABLED",
+    )
+
+    # CORS for standalone developer frontend
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000",
+        alias="CORS_ORIGINS",
+    )
+
     # Security
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
 
@@ -125,6 +182,10 @@ class Settings(BaseSettings):
     @property
     def groq_configured(self) -> bool:
         return bool(self.groq_api_key.strip() and self.groq_model.strip())
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
 
 @lru_cache(maxsize=1)

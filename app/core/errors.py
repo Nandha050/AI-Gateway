@@ -92,6 +92,8 @@ class ProviderError(GatewayError):
         status_code: int = status.HTTP_502_BAD_GATEWAY,
         error_type: str = "provider_error",
         code: str | None = "provider_error",
+        retry_after: float | None = None,
+        is_chaos: bool = False,
     ) -> None:
         super().__init__(
             message,
@@ -100,3 +102,57 @@ class ProviderError(GatewayError):
             code=code,
         )
         self.provider = provider
+        self.retry_after = retry_after
+        self.is_chaos = is_chaos
+
+
+class ChaosFailureError(ProviderError):
+    """Simulated provider failure triggered by X-Tomato-Chaos header."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(
+            f"Simulated chaos failure for provider '{provider}'.",
+            provider=provider,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            error_type="chaos_error",
+            code="chaos_forced_failure",
+            is_chaos=True,
+        )
+
+
+class CircuitOpenError(ProviderError):
+    """Raised when a provider's circuit breaker is open."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(
+            f"Circuit breaker is open for provider '{provider}'.",
+            provider=provider,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            error_type="service_unavailable",
+            code="circuit_open",
+        )
+
+
+class NoEligibleProviderError(GatewayError):
+    """Raised when routing finds no healthy, capable provider for a request."""
+
+    def __init__(self, message: str = "No eligible provider is currently available.") -> None:
+        super().__init__(
+            message,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            error_type="service_unavailable",
+            code="no_eligible_provider",
+        )
+
+
+class ToolValidationError(GatewayError):
+    """Raised when tool definitions or provider-returned tool arguments are invalid."""
+
+    def __init__(self, message: str, *, param: str | None = "tools") -> None:
+        super().__init__(
+            message,
+            status_code=status.HTTP_400_BAD_REQUEST,
+            error_type="invalid_request_error",
+            code="invalid_tool_arguments",
+            param=param,
+        )
