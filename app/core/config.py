@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["development", "staging", "production", "test"]
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = Field(default="Tomato AI Platform", alias="APP_NAME")
+    app_version: str = "0.1.0"
+    environment: Environment = Field(default="development", alias="ENVIRONMENT")
+    debug: bool = Field(default=False, alias="DEBUG")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+    # Database
+    database_url: str = Field(
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/tomato_ai",
+        alias="DATABASE_URL",
+    )
+    db_pool_size: int = Field(default=10, ge=1, le=100, alias="DB_POOL_SIZE")
+    db_max_overflow: int = Field(default=20, ge=0, le=100, alias="DB_MAX_OVERFLOW")
+
+    # Redis
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        alias="REDIS_URL",
+    )
+
+    # OpenAI
+    openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
+    openai_base_url: str = Field(
+        default="https://api.openai.com/v1",
+        alias="OPENAI_BASE_URL",
+    )
+
+    # Gemini
+    gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    gemini_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta",
+        alias="GEMINI_BASE_URL",
+    )
+
+    # HTTP Client
+    request_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        le=600,
+        alias="REQUEST_TIMEOUT_SECONDS",
+    )
+
+    # Security
+    api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("DATABASE_URL must not be empty.")
+        allowed = ("postgresql+asyncpg://", "sqlite+aiosqlite://")
+        if not cleaned.startswith(allowed):
+            raise ValueError(
+                f"DATABASE_URL must start with one of {allowed}."
+            )
+        return cleaned
+
+    @field_validator("redis_url")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("REDIS_URL must not be empty.")
+        if not cleaned.startswith(("redis://", "rediss://", "unix://")):
+            raise ValueError("REDIS_URL must use redis://, rediss://, or unix://.")
+        return cleaned
+
+    @field_validator("log_level")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        level = value.strip().upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"Unsupported LOG_LEVEL: {value}")
+        return level
+
+    @field_validator("openai_base_url", "gemini_base_url")
+    @classmethod
+    def strip_trailing_slash(cls, value: str) -> str:
+        return value.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if self.environment == "production" and not self.api_key_pepper.strip():
+            raise ValueError("API_KEY_PEPPER must be set in production.")
+        if self.environment == "production" and self.debug:
+            raise ValueError("DEBUG must be false in production.")
+        return self
+
+    @property
+    def is_development(self) -> bool:
+        return self.environment == "development"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
