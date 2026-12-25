@@ -5,8 +5,6 @@ Run manually when real credentials are configured in the environment:
 """
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from app.core.config import get_settings
@@ -14,10 +12,12 @@ from app.providers.gemini_provider import GeminiProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.schemas.chat import ChatCompletionRequest, ChatMessage
 
+_SETTINGS = get_settings()
+
 
 @pytest.mark.integration
 @pytest.mark.skipif(
-    not os.getenv("OPENAI_API_KEY"),
+    not _SETTINGS.openai_api_key.strip(),
     reason="OPENAI_API_KEY is not configured.",
 )
 async def test_live_openai_completion_and_stream() -> None:
@@ -44,7 +44,7 @@ async def test_live_openai_completion_and_stream() -> None:
 
 @pytest.mark.integration
 @pytest.mark.skipif(
-    not os.getenv("GEMINI_API_KEY"),
+    not _SETTINGS.gemini_api_key.strip(),
     reason="GEMINI_API_KEY is not configured.",
 )
 async def test_live_gemini_completion_and_stream() -> None:
