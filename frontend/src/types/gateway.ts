@@ -138,3 +138,83 @@ export interface ApiKeyRateLimitListResponse {
   default_rpm_limit: number;
   keys: ApiKeyRateLimitItem[];
 }
+
+export interface CacheStats {
+  total_lookups: number;
+  cache_hits: number;
+  cache_misses: number;
+  hit_rate_percent: string;
+  estimated_cost_avoided_inr: string;
+  active_entries: number;
+  expired_entries: number;
+  storage_bytes: number;
+  hits_by_model: Record<string, number>;
+}
+
+export interface CacheConfig {
+  enabled: boolean;
+  similarity_threshold: number;
+  ttl_seconds: number;
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dimensions: number;
+}
+
+export interface CacheEntryItem {
+  id: string;
+  provider: string;
+  model: string;
+  embedding_model: string;
+  cached_total_tokens: number;
+  original_cost_inr: string;
+  cache_status: string;
+  hit_count: number;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface CacheEntriesResponse {
+  items: CacheEntryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface GuardrailPolicy {
+  team_id: string;
+  pii_detection_enabled: boolean;
+  pii_action: "redact" | "block";
+  blocked_topics: string[];
+  topic_filter_action: "block" | "log_only";
+  input_validation_enabled: boolean;
+  output_validation_enabled: boolean;
+  json_repair_enabled: boolean;
+  max_repair_attempts: number;
+}
+
+export interface GuardrailAuditItem {
+  id: string;
+  request_id: string;
+  guardrail_type: string;
+  action: string;
+  rule_identifier: string;
+  detection_result: string;
+  created_at: string;
+}
+
+export interface GuardrailAuditResponse {
+  items: GuardrailAuditItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface GuardrailTestResponse {
+  pii_detected: boolean;
+  pii_categories: string[];
+  redacted_text: string;
+  blocked_topic_matched: boolean;
+  blocked_topic_rule: string | null;
+}

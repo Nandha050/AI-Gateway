@@ -1,9 +1,15 @@
 import type {
   ApiKeyRateLimitItem,
   ApiKeyRateLimitListResponse,
+  CacheConfig,
+  CacheEntriesResponse,
+  CacheStats,
   ChatCompletionRequest,
   ChatCompletionResult,
   GatewayCallOptions,
+  GuardrailAuditResponse,
+  GuardrailPolicy,
+  GuardrailTestResponse,
   RoutingHeaders,
   TeamBudget,
   TeamBudgetUpsert,
@@ -199,5 +205,101 @@ export function updateKeyRateLimit(
   return apiRequest<ApiKeyRateLimitItem>(baseUrl, apiKey, `/api/rate-limits/keys/${keyId}`, {
     method: "PUT",
     body: JSON.stringify({ rpm_limit: rpmLimit }),
+  });
+}
+
+export function fetchCacheStats(baseUrl: string, apiKey: string): Promise<CacheStats> {
+  return apiRequest<CacheStats>(baseUrl, apiKey, "/api/cache/stats/team");
+}
+
+export function fetchCacheConfig(baseUrl: string, apiKey: string): Promise<CacheConfig> {
+  return apiRequest<CacheConfig>(baseUrl, apiKey, "/api/cache/config");
+}
+
+export function updateCacheConfig(
+  baseUrl: string,
+  apiKey: string,
+  payload: { enabled?: boolean; similarity_threshold?: number; ttl_seconds?: number }
+): Promise<CacheConfig> {
+  return apiRequest<CacheConfig>(baseUrl, apiKey, "/api/cache/config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCacheEntries(
+  baseUrl: string,
+  apiKey: string,
+  page = 1,
+  pageSize = 10
+): Promise<CacheEntriesResponse> {
+  return apiRequest<CacheEntriesResponse>(
+    baseUrl,
+    apiKey,
+    `/api/cache/entries?page=${page}&page_size=${pageSize}`
+  );
+}
+
+export function deleteCacheEntry(
+  baseUrl: string,
+  apiKey: string,
+  entryId: string
+): Promise<{ invalidated_count: number }> {
+  return apiRequest<{ invalidated_count: number }>(
+    baseUrl,
+    apiKey,
+    `/api/cache/entries/${entryId}`,
+    { method: "DELETE" }
+  );
+}
+
+export function clearTeamCache(
+  baseUrl: string,
+  apiKey: string
+): Promise<{ invalidated_count: number }> {
+  return apiRequest<{ invalidated_count: number }>(baseUrl, apiKey, "/api/cache/team", {
+    method: "DELETE",
+  });
+}
+
+export function fetchGuardrailPolicy(
+  baseUrl: string,
+  apiKey: string
+): Promise<GuardrailPolicy> {
+  return apiRequest<GuardrailPolicy>(baseUrl, apiKey, "/api/guardrails/policy");
+}
+
+export function saveGuardrailPolicy(
+  baseUrl: string,
+  apiKey: string,
+  payload: Omit<GuardrailPolicy, "team_id">
+): Promise<GuardrailPolicy> {
+  return apiRequest<GuardrailPolicy>(baseUrl, apiKey, "/api/guardrails/policy", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchGuardrailAudit(
+  baseUrl: string,
+  apiKey: string,
+  page = 1,
+  pageSize = 10
+): Promise<GuardrailAuditResponse> {
+  return apiRequest<GuardrailAuditResponse>(
+    baseUrl,
+    apiKey,
+    `/api/guardrails/audit?page=${page}&page_size=${pageSize}`
+  );
+}
+
+export function testGuardrailText(
+  baseUrl: string,
+  apiKey: string,
+  text: string
+): Promise<GuardrailTestResponse> {
+  return apiRequest<GuardrailTestResponse>(baseUrl, apiKey, "/api/guardrails/test", {
+    method: "POST",
+    body: JSON.stringify({ text }),
   });
 }
