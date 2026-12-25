@@ -43,7 +43,6 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("status IN ('active', 'inactive')", name="ck_teams_status"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("slug"),
     )
     op.create_index("ix_teams_slug", "teams", ["slug"], unique=True)
 
@@ -70,7 +69,6 @@ def upgrade() -> None:
         sa.CheckConstraint("status IN ('active', 'revoked')", name="ck_api_keys_status"),
         sa.ForeignKeyConstraint(["team_id"], ["teams.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("key_hash"),
     )
     op.create_index("ix_api_keys_team_id", "api_keys", ["team_id"], unique=False)
     op.create_index("ix_api_keys_key_hash", "api_keys", ["key_hash"], unique=True)
