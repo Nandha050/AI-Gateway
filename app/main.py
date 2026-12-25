@@ -11,7 +11,9 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes import (
     budgets,
+    cache,
     chat,
+    guardrails,
     health,
     pricing,
     providers,
@@ -20,6 +22,8 @@ from app.api.routes import (
     teams,
     usage,
 )
+from app.cache.embedding_service import BaseEmbeddingProvider, build_embedding_provider
+from app.cache.semantic_cache import SemanticCacheService
 from app.core.config import Settings, get_settings
 from app.core.errors import GatewayError
 from app.core.logging import configure_logging
@@ -30,13 +34,16 @@ from app.gateway.model_catalog import ModelCatalog
 from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.retry import RetryPolicy
 from app.gateway.router import GatewayRouter
+from app.guardrails.guardrail_engine import GuardrailEngine
 from app.providers.base import BaseLLMProvider
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.providers.registry import ProviderRegistry
 from app.services.budget_service import BudgetService
+from app.services.cache_analytics_service import CacheAnalyticsService
 from app.services.cost_calculation_service import CostCalculationService
+from app.services.guardrail_audit_service import GuardrailAuditService
 from app.services.rate_limit_service import InMemoryRateLimitBackend, RateLimitService
 from app.services.token_usage_service import TokenUsageService
 from app.services.tool_call_service import ToolCallService
@@ -69,6 +76,7 @@ def create_app(
     circuit_breaker: CircuitBreaker | None = None,
     retry_policy: RetryPolicy | None = None,
     rate_limit_service: RateLimitService | None = None,
+    embedding_provider: BaseEmbeddingProvider | None = None,
 ) -> FastAPI:
     """Application factory enabling clean configuration and test isolation."""
     resolved_settings = settings or get_settings()
@@ -151,6 +159,20 @@ def create_app(
                     exc,
                 )
 
+        resolved_embedding = embedding_provider or build_embedding_provider(
+            resolved_settings
+        )
+        owns_embedding = embedding_provider is None
+        resolved_cache = SemanticCacheService(
+            settings=resolved_settings,
+            embedding_provider=resolved_embedding,
+        )
+        resolved_cache_analytics = CacheAnalyticsService()
+        resolved_guardrail_engine = GuardrailEngine(
+            max_input_chars=resolved_settings.guardrail_max_input_chars
+        )
+        resolved_guardrail_audit = GuardrailAuditService()
+
         resolved_router = GatewayRouter(
             registry=app.state.provider_registry,
             catalog=resolved_catalog,
@@ -163,6 +185,10 @@ def create_app(
         app.state.budget_service = resolved_budget
         app.state.token_usage_service = resolved_token_usage
         app.state.rate_limit_service = resolved_rate_limit
+        app.state.semantic_cache_service = resolved_cache
+        app.state.cache_analytics_service = resolved_cache_analytics
+        app.state.guardrail_engine = resolved_guardrail_engine
+        app.state.guardrail_audit_service = resolved_guardrail_audit
         app.state.gateway_router = resolved_router
         app.state.gateway_orchestrator = GatewayOrchestrator(
             registry=app.state.provider_registry,
@@ -176,20 +202,27 @@ def create_app(
             cost_service=resolved_cost,
             budget_service=resolved_budget,
             token_usage_service=resolved_token_usage,
+            semantic_cache=resolved_cache,
+            guardrail_engine=resolved_guardrail_engine,
+            guardrail_audit_service=resolved_guardrail_audit,
         )
 
         logger.info(
-            "Started %s v%s (env=%s, providers=%s, chaos=%s)",
+            "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s)",
             resolved_settings.app_name,
             resolved_settings.app_version,
             resolved_settings.environment,
             ",".join(app.state.provider_registry.list_providers()),
             resolved_settings.tomato_chaos_enabled,
+            resolved_settings.semantic_cache_enabled,
+            resolved_embedding.model_name,
         )
 
         try:
             yield
         finally:
+            if owns_embedding:
+                await resolved_embedding.close()
             if owns_registry:
                 await app.state.provider_registry.close_all()
             if owns_redis:
@@ -201,7 +234,7 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
-        description="Enterprise-grade LLM Gateway (Phase 3: Cost Management).",
+        description="Enterprise-grade LLM Gateway (Phase 4: Semantic Cache & AI Guardrails).",
         lifespan=lifespan,
     )
 
@@ -210,7 +243,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=resolved_settings.cors_origin_list,
             allow_credentials=False,
-            allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "X-Tomato-Strategy", "X-Tomato-Chaos"],
             expose_headers=[
                 "X-Tomato-Request-Id",
@@ -220,6 +253,10 @@ def create_app(
                 "X-Tomato-Attempts",
                 "X-Tomato-Fallback-Used",
                 "X-Tomato-Chaos-Triggered",
+                "X-Tomato-Cache",
+                "X-Tomato-Cache-Similarity",
+                "X-Tomato-PII-Redacted",
+                "X-Tomato-JSON-Repaired",
                 "X-RateLimit-Limit",
                 "X-RateLimit-Remaining",
                 "X-RateLimit-Reset",
@@ -300,6 +337,8 @@ def create_app(
     app.include_router(budgets.router)
     app.include_router(rate_limits.router)
     app.include_router(pricing.router)
+    app.include_router(cache.router)
+    app.include_router(guardrails.router)
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache.semantic_cache import SemanticCacheService
 from app.core.config import Settings
 from app.core.errors import AuthenticationError
 from app.core.redis import RedisManager
@@ -17,11 +18,14 @@ from app.gateway.circuit_breaker import CircuitBreaker
 from app.gateway.model_catalog import ModelCatalog
 from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.router import GatewayRouter
+from app.guardrails.guardrail_engine import GuardrailEngine
 from app.providers.registry import ProviderRegistry
 from app.services.api_key_service import ApiKeyService
 from app.services.budget_service import BudgetService
+from app.services.cache_analytics_service import CacheAnalyticsService
 from app.services.cost_calculation_service import CostCalculationService
 from app.services.gateway_service import GatewayService
+from app.services.guardrail_audit_service import GuardrailAuditService
 from app.services.rate_limit_service import RateLimitService
 from app.services.team_service import TeamService
 
@@ -76,6 +80,22 @@ def get_budget_service(request: Request) -> BudgetService:
 
 def get_rate_limit_service(request: Request) -> RateLimitService:
     return request.app.state.rate_limit_service
+
+
+def get_semantic_cache_service(request: Request) -> SemanticCacheService:
+    return request.app.state.semantic_cache_service
+
+
+def get_cache_analytics_service(request: Request) -> CacheAnalyticsService:
+    return request.app.state.cache_analytics_service
+
+
+def get_guardrail_engine(request: Request) -> GuardrailEngine:
+    return request.app.state.guardrail_engine
+
+
+def get_guardrail_audit_service(request: Request) -> GuardrailAuditService:
+    return request.app.state.guardrail_audit_service
 
 
 async def get_db_session(

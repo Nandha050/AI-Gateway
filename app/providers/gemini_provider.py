@@ -215,6 +215,11 @@ class GeminiProvider(BaseLLMProvider):
             generation_config["stopSequences"] = (
                 [request.stop] if isinstance(request.stop, str) else list(request.stop)
             )
+        if request.response_format is not None and request.response_format.type in (
+            "json_object",
+            "json_schema",
+        ):
+            generation_config["responseMimeType"] = "application/json"
         if generation_config:
             payload["generationConfig"] = generation_config
 

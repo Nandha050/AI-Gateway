@@ -120,6 +120,10 @@ class OpenAIProvider(BaseLLMProvider):
                 if isinstance(request.tool_choice, str)
                 else request.tool_choice.model_dump(exclude_none=True)
             )
+        if request.response_format is not None and request.response_format.type != "text":
+            payload["response_format"] = request.response_format.model_dump(
+                by_alias=True, exclude_none=True
+            )
         if stream:
             payload["stream_options"] = {"include_usage": True}
         return payload

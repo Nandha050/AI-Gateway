@@ -31,6 +31,10 @@ class ExecutionTrace:
     attempts: list[AttemptRecord] = field(default_factory=list)
     fallback_used: bool = False
     chaos_triggered: bool = False
+    cache_status: str = "BYPASS"
+    cache_similarity: float | None = None
+    pii_redacted: bool = False
+    json_repaired: bool = False
 
     def attempted_providers(self) -> list[str]:
         return [record.provider for record in self.attempts]
@@ -43,9 +47,14 @@ class ExecutionTrace:
             "X-Tomato-Attempts": ",".join(self.attempted_providers()),
             "X-Tomato-Fallback-Used": "true" if self.fallback_used else "false",
             "X-Tomato-Chaos-Triggered": "true" if self.chaos_triggered else "false",
+            "X-Tomato-Cache": self.cache_status,
+            "X-Tomato-PII-Redacted": "true" if self.pii_redacted else "false",
+            "X-Tomato-JSON-Repaired": "true" if self.json_repaired else "false",
         }
         if self.request_id:
             headers["X-Tomato-Request-Id"] = self.request_id
+        if self.cache_similarity is not None:
+            headers["X-Tomato-Cache-Similarity"] = f"{self.cache_similarity:.4f}"
         return headers
 
 
