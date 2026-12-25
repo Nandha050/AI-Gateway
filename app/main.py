@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app.api.routes import chat, health, teams
+from app.core.config import Settings, get_settings
+from app.core.errors import GatewayError
+from app.core.logging import configure_logging
+from app.core.redis import RedisManager
+from app.database.connection import DatabaseManager
+from app.providers.gemini_provider import GeminiProvider
+from app.providers.openai_provider import OpenAIProvider
+from app.providers.registry import ProviderRegistry
+
+logger = logging.getLogger(__name__)
+
+
+def build_default_registry(settings: Settings) -> ProviderRegistry:
+    """Instantiate and register Phase 1 LLM providers."""
+    return ProviderRegistry(
+        providers=[
+            OpenAIProvider(settings),
+            GeminiProvider(settings),
+        ]
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    db_manager: DatabaseManager | None = None,
+    redis_manager: RedisManager | None = None,
+    provider_registry: ProviderRegistry | None = None,
+) -> FastAPI:
+    """Application factory enabling clean configuration and test isolation."""
+    resolved_settings = settings or get_settings()
+    configure_logging(resolved_settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = resolved_settings
+        app.state.db_manager = db_manager or DatabaseManager(resolved_settings)
+        app.state.redis_manager = redis_manager or RedisManager(resolved_settings)
+        app.state.provider_registry = provider_registry or build_default_registry(
+            resolved_settings
+        )
+
+        owns_db = db_manager is None
+        owns_redis = redis_manager is None
+        owns_registry = provider_registry is None
+
+        if not resolved_settings.api_key_pepper:
+            logger.warning(
+                "API_KEY_PEPPER is empty; configure a strong random value for production."
+            )
+
+        db_ok, db_err = await app.state.db_manager.check_connectivity()
+        if db_ok:
+            logger.info("Connected to database successfully.")
+        else:
+            logger.warning("Database startup check failed: %s", db_err)
+
+        if owns_redis:
+            await app.state.redis_manager.connect()
+
+        logger.info(
+            "Started %s v%s (env=%s, providers=%s)",
+            resolved_settings.app_name,
+            resolved_settings.app_version,
+            resolved_settings.environment,
+            ",".join(app.state.provider_registry.list_providers()),
+        )
+
+        try:
+            yield
+        finally:
+            if owns_registry:
+                await app.state.provider_registry.close_all()
+            if owns_redis:
+                await app.state.redis_manager.close()
+            if owns_db:
+                await app.state.db_manager.close()
+            logger.info("Shutdown complete.")
+
+    app = FastAPI(
+        title=resolved_settings.app_name,
+        version=resolved_settings.app_version,
+        description="Enterprise-grade LLM Gateway (Phase 1 Foundation).",
+        lifespan=lifespan,
+    )
+
+    @app.exception_handler(GatewayError)
+    async def handle_gateway_error(
+        _request: Request,
+        exc: GatewayError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=exc.to_payload(),
+        )
+
+    @app.exception_handler(HTTPException)
+    async def handle_http_exception(
+        _request: Request,
+        exc: HTTPException,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "message": str(exc.detail),
+                    "type": "invalid_request_error" if exc.status_code < 500 else "server_error",
+                    "param": None,
+                    "code": f"http_{exc.status_code}",
+                }
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        first_error = exc.errors()[0] if exc.errors() else {}
+        loc = ".".join(str(part) for part in first_error.get("loc", [])) or None
+        message = first_error.get("msg", "Invalid request payload.")
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "error": {
+                    "message": message,
+                    "type": "invalid_request_error",
+                    "param": loc,
+                    "code": "validation_error",
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(
+        _request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        logger.exception("Unhandled application error: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "message": "An unexpected internal server error occurred.",
+                    "type": "server_error",
+                    "param": None,
+                    "code": "internal_server_error",
+                }
+            },
+        )
+
+    app.include_router(health.router)
+    app.include_router(chat.router)
+
+    if resolved_settings.is_development:
+        app.include_router(teams.router)
+        logger.info("Internal team/key management endpoints enabled (development mode).")
+
+    return app
+
+
+app = create_app()
