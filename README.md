@@ -1,8 +1,8 @@
 # Tomato AI Platform
 
-Enterprise-grade LLM Gateway (**Phase 3: Cost Management**).
+Enterprise-grade LLM Gateway (**Phase 4: Semantic Cache & AI Guardrails**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, and a standalone developer frontend (`frontend/`).
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL (`pgvector`) and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, team-isolated semantic caching (`pgvector`), AI guardrails (PII detection/redaction, blocked-topic filtering, input/output validation, 1-attempt JSON repair, PII-free audit logs), and a standalone developer frontend (`frontend/`).
 
 ### Documentation
 
@@ -12,6 +12,9 @@ Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in
 - [Cost Management & Team Budgets](docs/cost-management.md)
 - [Token Accounting](docs/token-accounting.md)
 - [Per-API-Key Rate Limiting](docs/rate-limiting.md)
+- [Semantic Caching (M4)](docs/semantic-caching.md)
+- [AI Guardrails (M5)](docs/guardrails.md)
+- [Cache & Guardrail Architecture](docs/cache-architecture.md)
 
 ## Architecture
 
@@ -165,6 +168,15 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `RATE_LIMIT_FAIL_OPEN` | No | `true` | Allow (`true`) or reject (`false`) requests if Redis is unreachable |
 | `BUDGET_RESERVATION_TTL_SECONDS` | No | `300` | Crash-recovery TTL for stale in-flight budget reservations |
 | `BUDGET_DEFAULT_OUTPUT_ESTIMATE_TOKENS` | No | `512` | Conservative output estimate when `max_tokens` is omitted |
+| `SEMANTIC_CACHE_ENABLED` | No | `true` | Enables team-isolated semantic caching (`pgvector`) |
+| `SEMANTIC_CACHE_SIMILARITY_THRESHOLD` | No | `0.92` | Minimum cosine similarity required for a cache hit (`0.0`–`1.0`) |
+| `SEMANTIC_CACHE_TTL_SECONDS` | No | `3600` | Default cache entry TTL in seconds |
+| `SEMANTIC_CACHE_FAIL_OPEN` | No | `true` | Continue to LLM routing if embedding/cache lookup fails |
+| `EMBEDDING_PROVIDER` | No | `gemini` | Embedding backend (`gemini` or `openai`) |
+| `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Embedding model name |
+| `EMBEDDING_DIMENSIONS` | No | `768` | Embedding vector dimensions (matches PG `vector(768)`) |
+| `GUARDRAIL_MAX_INPUT_CHARS` | No | `100000` | Maximum total input characters across messages |
+| `GUARDRAIL_FAIL_CLOSED` | No | `true` | Keep default guardrails active if team policy DB load fails |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
 ## Docker Setup
@@ -277,6 +289,16 @@ curl -X POST http://localhost:8000/internal/api-keys/<API_KEY_ID>/revoke
 | `POST` | `/internal/teams/{team_id}/api-keys` | Dev only | Generate a hashed API key (raw key shown once) |
 | `POST` | `/internal/api-keys/{key_id}/revoke` | Dev only | Revoke an API key |
 | `GET` | `/internal/providers` | Dev only | Inspect configured/registered providers (no secrets exposed) |
+| `GET` | `/api/cache/stats` | Bearer API Key | Semantic cache analytics scoped to authenticated team |
+| `GET` | `/api/cache/stats/team` | Bearer API Key | Team semantic cache analytics |
+| `GET` / `PUT` | `/api/cache/config` | Bearer API Key | Read/update team semantic cache settings |
+| `GET` | `/api/cache/entries` | Bearer API Key | Paginated cache entry metadata (no raw vectors/responses) |
+| `DELETE` | `/api/cache/entries/{entry_id}` | Bearer API Key | Invalidate one team-owned cache entry |
+| `DELETE` | `/api/cache/team` | Bearer API Key | Invalidate all active cache entries for the team |
+| `GET` / `PUT` | `/api/guardrails/policy` | Bearer API Key | Read/update team guardrail policy |
+| `GET` | `/api/guardrails/audit` | Bearer API Key | Paginated PII-free guardrail audit logs |
+| `GET` | `/api/guardrails/stats` | Bearer API Key | Guardrail event statistics by type and action |
+| `POST` | `/api/guardrails/test` | Bearer API Key | Preview PII redaction & topic match without calling an LLM |
 
 All errors follow an OpenAI-compatible structure:
 
