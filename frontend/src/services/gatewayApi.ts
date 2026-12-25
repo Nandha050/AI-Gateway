@@ -1,8 +1,14 @@
 import type {
+  ApiKeyRateLimitItem,
+  ApiKeyRateLimitListResponse,
   ChatCompletionRequest,
   ChatCompletionResult,
   GatewayCallOptions,
   RoutingHeaders,
+  TeamBudget,
+  TeamBudgetUpsert,
+  UsageHistoryResponse,
+  UsageSummary,
 } from "../types/gateway";
 
 function readRoutingHeaders(headers: Headers): RoutingHeaders {
@@ -122,4 +128,76 @@ export async function streamChatCompletion(
   }
 
   return routing;
+}
+
+async function apiRequest<T>(
+  baseUrl: string,
+  apiKey: string,
+  path: string,
+  init?: RequestInit
+): Promise<T> {
+  const response = await fetch(normalizeUrl(baseUrl, path), {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey.trim()}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error?.message || `HTTP ${response.status}`);
+  }
+  return data as T;
+}
+
+export function fetchUsageSummary(baseUrl: string, apiKey: string): Promise<UsageSummary> {
+  return apiRequest<UsageSummary>(baseUrl, apiKey, "/api/usage/team");
+}
+
+export function fetchUsageHistory(
+  baseUrl: string,
+  apiKey: string,
+  page = 1,
+  pageSize = 10
+): Promise<UsageHistoryResponse> {
+  return apiRequest<UsageHistoryResponse>(
+    baseUrl,
+    apiKey,
+    `/api/usage/history?page=${page}&page_size=${pageSize}`
+  );
+}
+
+export function fetchTeamBudget(baseUrl: string, apiKey: string): Promise<TeamBudget> {
+  return apiRequest<TeamBudget>(baseUrl, apiKey, "/api/budgets/team");
+}
+
+export function saveTeamBudget(
+  baseUrl: string,
+  apiKey: string,
+  payload: TeamBudgetUpsert
+): Promise<TeamBudget> {
+  return apiRequest<TeamBudget>(baseUrl, apiKey, "/api/budgets/team", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchRateLimits(
+  baseUrl: string,
+  apiKey: string
+): Promise<ApiKeyRateLimitListResponse> {
+  return apiRequest<ApiKeyRateLimitListResponse>(baseUrl, apiKey, "/api/rate-limits/keys");
+}
+
+export function updateKeyRateLimit(
+  baseUrl: string,
+  apiKey: string,
+  keyId: string,
+  rpmLimit: number | null
+): Promise<ApiKeyRateLimitItem> {
+  return apiRequest<ApiKeyRateLimitItem>(baseUrl, apiKey, `/api/rate-limits/keys/${keyId}`, {
+    method: "PUT",
+    body: JSON.stringify({ rpm_limit: rpmLimit }),
+  });
 }
