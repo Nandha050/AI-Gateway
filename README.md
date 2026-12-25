@@ -1,14 +1,17 @@
 # Tomato AI Platform
 
-Enterprise-grade LLM Gateway (**Phase 2: Gateway and Routing Engine**).
+Enterprise-grade LLM Gateway (**Phase 3: Cost Management**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), and a minimal standalone developer frontend tester (`frontend/`).
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, and a standalone developer frontend (`frontend/`).
 
-### Phase 2 Documentation
+### Documentation
 
 - [Architecture & Circuit Breaker](docs/architecture.md)
 - [API Reference & curl Examples](docs/api-reference.md)
 - [Routing Strategies, Retry & Fallback](docs/routing-strategies.md)
+- [Cost Management & Team Budgets](docs/cost-management.md)
+- [Token Accounting](docs/token-accounting.md)
+- [Per-API-Key Rate Limiting](docs/rate-limiting.md)
 
 ## Architecture
 
@@ -157,6 +160,11 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `CIRCUIT_BREAKER_HALF_OPEN_REQUESTS` | No | `1` | Max concurrent probe requests allowed in `HALF_OPEN` |
 | `TOMATO_CHAOS_ENABLED` | No | `false` | Enables `X-Tomato-Chaos: fail-provider=<name>` (keep `false` in production) |
 | `CORS_ORIGINS` | No | `http://localhost:5173,...` | Allowed origins for the standalone `frontend/` dev tester |
+| `USD_TO_INR_RATE` | No | `84.00` | Exchange rate used to normalize USD provider costs into INR |
+| `DEFAULT_API_KEY_RPM_LIMIT` | No | `60` | Default per-API-key requests-per-minute limit |
+| `RATE_LIMIT_FAIL_OPEN` | No | `true` | Allow (`true`) or reject (`false`) requests if Redis is unreachable |
+| `BUDGET_RESERVATION_TTL_SECONDS` | No | `300` | Crash-recovery TTL for stale in-flight budget reservations |
+| `BUDGET_DEFAULT_OUTPUT_ESTIMATE_TOKENS` | No | `512` | Conservative output estimate when `max_tokens` is omitted |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
 ## Docker Setup
