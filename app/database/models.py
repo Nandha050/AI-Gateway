@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
+    Numeric,
     String,
     Uuid,
     func,
@@ -117,6 +121,11 @@ class ApiKey(Base):
         default=ApiKeyStatus.ACTIVE.value,
         server_default=ApiKeyStatus.ACTIVE.value,
     )
+    rpm_limit: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -128,3 +137,326 @@ class ApiKey(Base):
     )
 
     team: Mapped[Team] = relationship(back_populates="api_keys")
+
+
+class BudgetPeriod(StrEnum):
+    DAILY = "daily"
+    MONTHLY = "monthly"
+    CUSTOM = "custom"
+
+
+class ReservationStatus(StrEnum):
+    RESERVED = "reserved"
+    RECONCILED = "reconciled"
+    RELEASED = "released"
+    EXPIRED = "expired"
+
+
+class ModelPricing(Base):
+    """Centralized versioned pricing table preserving historical rates."""
+
+    __tablename__ = "model_pricing"
+    __table_args__ = (
+        Index(
+            "ix_model_pricing_provider_model_version",
+            "provider",
+            "model",
+            "pricing_version",
+            unique=True,
+        ),
+        Index("ix_model_pricing_active", "provider", "model", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    input_price_per_1m: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    output_price_per_1m: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+        default="USD",
+        server_default="USD",
+    )
+    pricing_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+
+
+class TeamBudget(Base):
+    """Independent per-team budget with atomic spend & reservation tracking."""
+
+    __tablename__ = "team_budgets"
+    __table_args__ = (
+        CheckConstraint(
+            "budget_period IN ('daily', 'monthly', 'custom')",
+            name="ck_team_budgets_period",
+        ),
+        CheckConstraint("budget_amount >= 0", name="ck_team_budgets_amount_nonneg"),
+        Index("ix_team_budgets_team_active", "team_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    budget_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+        default="INR",
+        server_default="INR",
+    )
+    budget_period: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=BudgetPeriod.MONTHLY.value,
+        server_default=BudgetPeriod.MONTHLY.value,
+    )
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    spent_amount: Mapped[Decimal] = mapped_column(
+        Numeric(18, 6),
+        nullable=False,
+        default=Decimal("0"),
+        server_default="0",
+    )
+    reserved_amount: Mapped[Decimal] = mapped_column(
+        Numeric(18, 6),
+        nullable=False,
+        default=Decimal("0"),
+        server_default="0",
+    )
+    alert_threshold: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="50,80,90,100",
+        server_default="50,80,90,100",
+    )
+    hard_limit_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class BudgetReservation(Base):
+    """Tracks in-flight estimated cost reservations for idempotent reconciliation and recovery."""
+
+    __tablename__ = "budget_reservations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('reserved', 'reconciled', 'released', 'expired')",
+            name="ck_budget_reservations_status",
+        ),
+        Index("ix_budget_reservations_status_expires", "status", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    budget_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("team_budgets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    reserved_inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    actual_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=ReservationStatus.RESERVED.value,
+        server_default=ReservationStatus.RESERVED.value,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class BudgetAlert(Base):
+    """Stores triggered budget threshold alerts (50%, 80%, 90%, 100%)."""
+
+    __tablename__ = "budget_alerts"
+    __table_args__ = (
+        Index(
+            "ix_budget_alerts_budget_threshold",
+            "budget_id",
+            "threshold_percent",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    budget_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("team_budgets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    threshold_percent: Mapped[int] = mapped_column(Integer, nullable=False)
+    consumed_percent: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False)
+    spent_inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    budget_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class UsageRecord(Base):
+    """Logical per-client-request usage & cost record (one row per request)."""
+
+    __tablename__ = "usage_records"
+    __table_args__ = (
+        Index("ix_usage_records_team_created", "team_id", "created_at"),
+        Index("ix_usage_records_team_provider_model", "team_id", "provider", "model"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    api_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("api_keys.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    input_cost: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("0"))
+    output_cost: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("0"))
+    total_cost: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("0"))
+    currency: Mapped[str] = mapped_column(String(10), nullable=False, default="USD")
+    cost_inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"))
+    exchange_rate: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("1"))
+    pricing_version: Mapped[str] = mapped_column(String(64), nullable=False, default="unpriced")
+    usage_is_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cost_is_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    request_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    is_streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    provider_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
+
+
+class ProviderAttemptRecord(Base):
+    """Separate accounting log for each internal provider attempt (retries/fallbacks)."""
+
+    __tablename__ = "provider_attempt_records"
+    __table_args__ = (
+        Index("ix_provider_attempts_request", "request_id"),
+        Index("ix_provider_attempts_team_created", "team_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=new_uuid,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chaos_triggered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"))
+    usage_is_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

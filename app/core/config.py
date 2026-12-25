@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -126,6 +127,35 @@ class Settings(BaseSettings):
     cors_origins: str = Field(
         default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000",
         alias="CORS_ORIGINS",
+    )
+
+    # Phase 3: Cost Management, Budgets & Rate Limiting
+    usd_to_inr_rate: Decimal = Field(
+        default=Decimal("84.00"),
+        gt=Decimal("0"),
+        alias="USD_TO_INR_RATE",
+    )
+    default_api_key_rpm_limit: int = Field(
+        default=60,
+        ge=1,
+        le=100_000,
+        alias="DEFAULT_API_KEY_RPM_LIMIT",
+    )
+    rate_limit_fail_open: bool = Field(
+        default=True,
+        alias="RATE_LIMIT_FAIL_OPEN",
+    )
+    budget_reservation_ttl_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=3600,
+        alias="BUDGET_RESERVATION_TTL_SECONDS",
+    )
+    budget_default_output_estimate_tokens: int = Field(
+        default=512,
+        ge=1,
+        le=32_000,
+        alias="BUDGET_DEFAULT_OUTPUT_ESTIMATE_TOKENS",
     )
 
     # Security

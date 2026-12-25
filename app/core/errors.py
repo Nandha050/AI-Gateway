@@ -16,6 +16,8 @@ class GatewayError(Exception):
         error_type: str = "server_error",
         code: str | None = None,
         param: str | None = None,
+        headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -23,16 +25,19 @@ class GatewayError(Exception):
         self.error_type = error_type
         self.code = code
         self.param = param
+        self.headers = headers or {}
+        self.extra = extra or {}
 
     def to_payload(self) -> dict[str, Any]:
-        return {
-            "error": {
-                "message": self.message,
-                "type": self.error_type,
-                "param": self.param,
-                "code": self.code,
-            }
+        error_body: dict[str, Any] = {
+            "message": self.message,
+            "type": self.error_type,
+            "param": self.param,
+            "code": self.code,
         }
+        if self.extra:
+            error_body.update(self.extra)
+        return {"error": error_body}
 
 
 class AuthenticationError(GatewayError):
@@ -155,4 +160,47 @@ class ToolValidationError(GatewayError):
             error_type="invalid_request_error",
             code="invalid_tool_arguments",
             param=param,
+        )
+
+
+class RateLimitExceededError(GatewayError):
+    """HTTP 429 returned when an API key exceeds its per-minute request limit."""
+
+    def __init__(
+        self,
+        *,
+        limit: int,
+        retry_after: int,
+        reset_timestamp: int,
+    ) -> None:
+        super().__init__(
+            f"Rate limit exceeded. Your API key allows {limit} requests per minute.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            error_type="rate_limit_error",
+            code="rate_limit_exceeded",
+            headers={
+                "Retry-After": str(max(1, retry_after)),
+                "X-RateLimit-Limit": str(limit),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(reset_timestamp),
+            },
+        )
+
+
+class BudgetExceededError(GatewayError):
+    """HTTP 429 returned when a team's budget is exhausted or cannot cover reservation."""
+
+    def __init__(
+        self,
+        message: str = "Your team's monthly budget has been exhausted.",
+        *,
+        code: str = "team_budget_exceeded",
+        budget_info: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            error_type="budget_exceeded",
+            code=code,
+            extra={"budget": budget_info} if budget_info else None,
         )
