@@ -1,8 +1,14 @@
 # Tomato AI Platform
 
-Enterprise-grade LLM Gateway (**Phase 1: Project Foundation and Core Gateway**).
+Enterprise-grade LLM Gateway (**Phase 2: Gateway and Routing Engine**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, and real unbuffered Server-Sent Events (SSE) streaming.
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), and a minimal standalone developer frontend tester (`frontend/`).
+
+### Phase 2 Documentation
+
+- [Architecture & Circuit Breaker](docs/architecture.md)
+- [API Reference & curl Examples](docs/api-reference.md)
+- [Routing Strategies, Retry & Fallback](docs/routing-strategies.md)
 
 ## Architecture
 
@@ -142,6 +148,15 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `GROQ_MODEL` | For Groq | `""` | Required with `GROQ_API_KEY` to register Groq (no hardcoded default) |
 | `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Groq official OpenAI-compatible base URL |
 | `REQUEST_TIMEOUT_SECONDS` | No | `60.0` | Timeout applied to provider HTTP calls |
+| `GATEWAY_DEFAULT_ROUTING_STRATEGY` | No | `cheapest` | Default strategy for `model: "auto"` (`cheapest`, `fastest`, `best_quality`) |
+| `GATEWAY_MAX_RETRIES` | No | `2` | Maximum retries for transient provider failures |
+| `GATEWAY_RETRY_BASE_DELAY` | No | `0.5` | Initial exponential backoff delay (seconds) |
+| `GATEWAY_RETRY_MAX_DELAY` | No | `5.0` | Maximum backoff / `Retry-After` cap (seconds) |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | No | `5` | Consecutive failures before opening a provider circuit |
+| `CIRCUIT_BREAKER_RECOVERY_TIMEOUT` | No | `30` | Seconds before an `OPEN` circuit transitions to `HALF_OPEN` |
+| `CIRCUIT_BREAKER_HALF_OPEN_REQUESTS` | No | `1` | Max concurrent probe requests allowed in `HALF_OPEN` |
+| `TOMATO_CHAOS_ENABLED` | No | `false` | Enables `X-Tomato-Chaos: fail-provider=<name>` (keep `false` in production) |
+| `CORS_ORIGINS` | No | `http://localhost:5173,...` | Allowed origins for the standalone `frontend/` dev tester |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
 ## Docker Setup

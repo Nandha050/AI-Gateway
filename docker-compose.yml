@@ -60,6 +60,15 @@ services:
       GROQ_MODEL: ${GROQ_MODEL:-}
       GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
       REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-60.0}
+      GATEWAY_DEFAULT_ROUTING_STRATEGY: ${GATEWAY_DEFAULT_ROUTING_STRATEGY:-cheapest}
+      GATEWAY_MAX_RETRIES: ${GATEWAY_MAX_RETRIES:-2}
+      GATEWAY_RETRY_BASE_DELAY: ${GATEWAY_RETRY_BASE_DELAY:-0.5}
+      GATEWAY_RETRY_MAX_DELAY: ${GATEWAY_RETRY_MAX_DELAY:-5.0}
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-5}
+      CIRCUIT_BREAKER_RECOVERY_TIMEOUT: ${CIRCUIT_BREAKER_RECOVERY_TIMEOUT:-30}
+      CIRCUIT_BREAKER_HALF_OPEN_REQUESTS: ${CIRCUIT_BREAKER_HALF_OPEN_REQUESTS:-1}
+      TOMATO_CHAOS_ENABLED: ${TOMATO_CHAOS_ENABLED:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000}
       API_KEY_PEPPER: ${API_KEY_PEPPER:-}
     ports:
       - "${API_PORT:-8000}:8000"
@@ -70,6 +79,17 @@ services:
         condition: service_healthy
     command: >
       sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: tomato-ai-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      - api
 
 volumes:
   postgres_data:
