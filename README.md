@@ -128,7 +128,7 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `OPENAI_MODEL` | No | `gpt-4o-mini` | Default OpenAI model name |
 | `OPENAI_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI API base URL |
 | `GEMINI_API_KEY` | For Gemini | `""` | Google Gemini API key (sent via `x-goog-api-key`) |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Default Gemini model name |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Default Gemini model name |
 | `GEMINI_BASE_URL` | No | `https://generativelanguage.googleapis.com/v1beta` | Gemini API base URL |
 | `REQUEST_TIMEOUT_SECONDS` | No | `60.0` | Timeout applied to provider HTTP calls |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
@@ -285,7 +285,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer YOUR_TOMATO_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gemini-2.5-flash",
+    "model": "gemini-3.5-flash-lite",
     "messages": [
       {"role": "system", "content": "You are a helpful assistant."},
       {"role": "user", "content": "Explain artificial intelligence in two sentences."}
@@ -313,7 +313,7 @@ curl -N -X POST http://localhost:8000/v1/chat/completions \
   }'
 ```
 
-Change `"model"` to `"gemini-2.5-flash"` to stream from Google Gemini using the exact same OpenAI-compatible SSE chunk format ending with `data: [DONE]`.
+Change `"model"` to `"gemini-3.5-flash-lite"` to stream from Google Gemini using the exact same OpenAI-compatible SSE chunk format ending with `data: [DONE]`.
 
 ## Running Tests
 
