@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from app.core.errors import GatewayError
+from app.gateway.model_catalog import ModelSpec
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AttemptRecord:
+    provider: str
+    model: str
+    attempts: int
+    succeeded: bool
+    error_code: str | None = None
+    chaos_triggered: bool = False
+
+
+@dataclass
+class ExecutionTrace:
+    """Routing and resilience metadata attached to every gateway response."""
+
+    strategy: str
+    is_auto: bool
+    selected_provider: str = ""
+    selected_model: str = ""
+    attempts: list[AttemptRecord] = field(default_factory=list)
+    fallback_used: bool = False
+    chaos_triggered: bool = False
+
+    def attempted_providers(self) -> list[str]:
+        return [record.provider for record in self.attempts]
+
+    def to_headers(self) -> dict[str, str]:
+        return {
+            "X-Tomato-Provider": self.selected_provider,
+            "X-Tomato-Model": self.selected_model,
+            "X-Tomato-Strategy": self.strategy,
+            "X-Tomato-Attempts": ",".join(self.attempted_providers()),
+            "X-Tomato-Fallback-Used": "true" if self.fallback_used else "false",
+            "X-Tomato-Chaos-Triggered": "true" if self.chaos_triggered else "false",
+        }
+
+
+def select_next_provider_candidate(
+    candidates: list[ModelSpec],
+    failed_providers: set[str],
+) -> ModelSpec | None:
+    """Return the first candidate belonging to a provider that has not failed."""
+    for spec in candidates:
+        if spec.provider not in failed_providers:
+            return spec
+    return None
+
+
+def summarize_fallback_failure(
+    attempted: list[AttemptRecord],
+    last_error: GatewayError | None,
+) -> GatewayError:
+    """Return the last provider error augmented with fallback attempt context."""
+    providers_str = ", ".join(r.provider for r in attempted) or "none"
+    if last_error is not None:
+        return type(last_error)(
+            f"All eligible providers failed ({providers_str}). Last error: {last_error.message}",
+            provider=getattr(last_error, "provider", "gateway"),
+            status_code=last_error.status_code,
+            error_type=last_error.error_type,
+            code=last_error.code,
+        ) if hasattr(last_error, "provider") else last_error
+    return GatewayError(
+        f"All eligible providers failed ({providers_str}).",
+        status_code=503,
+        error_type="service_unavailable",
+        code="all_providers_failed",
+    )

@@ -38,6 +38,10 @@ class Team(Base):
             "status IN ('active', 'inactive')",
             name="ck_teams_status",
         ),
+        CheckConstraint(
+            "routing_policy IS NULL OR routing_policy IN ('cheapest', 'fastest', 'best_quality')",
+            name="ck_teams_routing_policy",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -52,6 +56,11 @@ class Team(Base):
         nullable=False,
         default=TeamStatus.ACTIVE.value,
         server_default=TeamStatus.ACTIVE.value,
+    )
+    routing_policy: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+        default=None,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
