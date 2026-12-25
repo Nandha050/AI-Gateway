@@ -8,13 +8,15 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api.routes import chat, health, teams
+from app.api.routes import chat, health, providers, teams
 from app.core.config import Settings, get_settings
 from app.core.errors import GatewayError
 from app.core.logging import configure_logging
 from app.core.redis import RedisManager
 from app.database.connection import DatabaseManager
+from app.providers.base import BaseLLMProvider
 from app.providers.gemini_provider import GeminiProvider
+from app.providers.groq_provider import GroqProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.providers.registry import ProviderRegistry
 
@@ -22,13 +24,18 @@ logger = logging.getLogger(__name__)
 
 
 def build_default_registry(settings: Settings) -> ProviderRegistry:
-    """Instantiate and register Phase 1 LLM providers."""
-    return ProviderRegistry(
-        providers=[
-            OpenAIProvider(settings),
-            GeminiProvider(settings),
-        ]
-    )
+    """Instantiate and register configured LLM providers."""
+    registered: list[BaseLLMProvider] = [
+        OpenAIProvider(settings),
+        GeminiProvider(settings),
+    ]
+    if settings.groq_configured:
+        registered.append(GroqProvider(settings))
+    elif settings.groq_api_key.strip() or settings.groq_model.strip():
+        logger.warning(
+            "Groq provider not registered: both GROQ_API_KEY and GROQ_MODEL must be set."
+        )
+    return ProviderRegistry(providers=registered)
 
 
 def create_app(
@@ -165,7 +172,8 @@ def create_app(
 
     if resolved_settings.is_development:
         app.include_router(teams.router)
-        logger.info("Internal team/key management endpoints enabled (development mode).")
+        app.include_router(providers.router)
+        logger.info("Internal development endpoints enabled (teams, API keys, providers).")
 
     return app
 
