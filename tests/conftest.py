@@ -48,6 +48,7 @@ def test_settings() -> Settings:
         GEMINI_MODEL="gemini-2.5-flash",
         API_KEY_PEPPER="test-pepper-secret",
         REQUEST_TIMEOUT_SECONDS=10.0,
+        SEMANTIC_CACHE_ENABLED=False,
     )
 
 
