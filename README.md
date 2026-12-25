@@ -2,7 +2,7 @@
 
 Enterprise-grade LLM Gateway (**Phase 1: Project Foundation and Core Gateway**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI** and **Google Gemini**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, and real unbuffered Server-Sent Events (SSE) streaming.
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL and Redis foundations, structured secret-safe logging, and real unbuffered Server-Sent Events (SSE) streaming.
 
 ## Architecture
 
@@ -16,6 +16,7 @@ flowchart LR
         Registry["Provider Registry<br/>(Model Resolution)"]
         OpenAIAdapter["OpenAI Adapter<br/>(httpx async)"]
         GeminiAdapter["Gemini Adapter<br/>(httpx async)"]
+        GroqAdapter["Groq Adapter (optional)<br/>(OpenAI-compatible)"]
     end
 
     API --> Auth
@@ -24,9 +25,11 @@ flowchart LR
     Gateway --> Registry
     Registry --> OpenAIAdapter
     Registry --> GeminiAdapter
+    Registry --> GroqAdapter
 
     OpenAIAdapter --> OpenAI["OpenAI API"]
     GeminiAdapter --> Gemini["Google Gemini API"]
+    GroqAdapter --> Groq["Groq API"]
 
     Health["GET /health/ready"] --> DB
     Health --> Redis[("Redis<br/>Readiness & Future State")]
@@ -48,7 +51,8 @@ flowchart LR
 │   │   └── routes/
 │   │       ├── health.py        # GET /health, GET /health/ready
 │   │       ├── chat.py          # POST /v1/chat/completions (JSON + SSE)
-│   │       └── teams.py         # Development-only /internal/* team & key endpoints
+│   │       ├── teams.py         # Development-only /internal/* team & key endpoints
+│   │       └── providers.py     # Development-only GET /internal/providers
 │   ├── database/
 │   │   ├── connection.py        # Async SQLAlchemy engine & session manager
 │   │   ├── models.py            # Team and ApiKey ORM models
@@ -56,6 +60,7 @@ flowchart LR
 │   ├── schemas/
 │   │   ├── chat.py              # OpenAI-compatible request/response/chunk schemas
 │   │   ├── team.py              # Team and API key schemas
+│   │   ├── provider.py          # Provider capability schemas (no secrets)
 │   │   └── health.py            # Health & readiness schemas
 │   ├── services/
 │   │   ├── team_service.py      # Team business logic
@@ -65,6 +70,7 @@ flowchart LR
 │   │   ├── base.py              # BaseLLMProvider abstract contract
 │   │   ├── openai_provider.py   # Real OpenAI REST adapter
 │   │   ├── gemini_provider.py   # Real Google Gemini REST adapter
+│   │   ├── groq_provider.py     # Optional Groq OpenAI-compatible adapter
 │   │   └── registry.py          # Isolated model-to-provider resolution registry
 │   └── utils/
 │       └── ids.py               # UUID and chat completion ID helpers
@@ -76,7 +82,9 @@ flowchart LR
 │   ├── test_auth.py
 │   ├── test_teams.py
 │   ├── test_chat.py
-│   └── test_providers_integration.py
+│   ├── test_openai_adapter.py   # Comprehensive mocked OpenAI adapter tests
+│   ├── test_groq_provider.py    # Mocked Groq adapter & /internal/providers tests
+│   └── test_providers_integration.py  # Live integration tests (opt-in OpenAI)
 ├── alembic.ini
 ├── docker-compose.yml
 ├── Dockerfile
@@ -130,6 +138,9 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `GEMINI_API_KEY` | For Gemini | `""` | Google Gemini API key (sent via `x-goog-api-key`) |
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Default Gemini model name |
 | `GEMINI_BASE_URL` | No | `https://generativelanguage.googleapis.com/v1beta` | Gemini API base URL |
+| `GROQ_API_KEY` | For Groq | `""` | Optional Groq API key |
+| `GROQ_MODEL` | For Groq | `""` | Required with `GROQ_API_KEY` to register Groq (no hardcoded default) |
+| `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Groq official OpenAI-compatible base URL |
 | `REQUEST_TIMEOUT_SECONDS` | No | `60.0` | Timeout applied to provider HTTP calls |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
@@ -242,6 +253,7 @@ curl -X POST http://localhost:8000/internal/api-keys/<API_KEY_ID>/revoke
 | `POST` | `/internal/teams` | Dev only | Create a team |
 | `POST` | `/internal/teams/{team_id}/api-keys` | Dev only | Generate a hashed API key (raw key shown once) |
 | `POST` | `/internal/api-keys/{key_id}/revoke` | Dev only | Revoke an API key |
+| `GET` | `/internal/providers` | Dev only | Inspect configured/registered providers (no secrets exposed) |
 
 All errors follow an OpenAI-compatible structure:
 
@@ -296,6 +308,32 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   }'
 ```
 
+### Groq (Optional OpenAI-Compatible Provider)
+
+Set both `GROQ_API_KEY` and `GROQ_MODEL` in `.env` (no model name is hardcoded in the codebase), then restart the gateway. Groq is registered in `ProviderRegistry` only when both variables are present.
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_TOMATO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<YOUR_CONFIGURED_GROQ_MODEL>",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant."},
+      {"role": "user", "content": "Explain artificial intelligence in two sentences."}
+    ],
+    "temperature": 0.7,
+    "max_tokens": 200,
+    "stream": false
+  }'
+```
+
+Verify which providers are configured and registered (development only; never returns API keys):
+
+```bash
+curl http://localhost:8000/internal/providers
+```
+
 ### Streaming (Server-Sent Events)
 
 Use `-N` with `curl` to disable output buffering:
@@ -323,16 +361,26 @@ Install dependencies (if running outside Docker):
 pip install -r requirements.txt
 ```
 
-Run isolated automated tests (no external API keys required):
+Run isolated unit/mocked tests (no external API keys or billing credits required):
 
 ```bash
 pytest -m "not integration"
 ```
 
-Run live provider integration tests (requires `OPENAI_API_KEY` and/or `GEMINI_API_KEY` exported in your environment):
+Run live provider integration tests (Gemini and Groq run when their credentials/model are configured; OpenAI is opt-in so accounts without credits don't fail):
 
 ```bash
+# Live Gemini + live Groq (when configured)
 pytest -m integration
+
+# Live Gemini only
+pytest -m live_gemini
+
+# Live Groq only (requires GROQ_API_KEY and GROQ_MODEL)
+pytest -m live_groq
+
+# Optional live OpenAI (requires OPENAI_API_KEY and billing credits)
+RUN_LIVE_OPENAI=1 pytest -m live_openai
 ```
 
 ## Known Limitations (Phase 1)
