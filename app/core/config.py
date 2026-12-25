@@ -158,6 +158,52 @@ class Settings(BaseSettings):
         alias="BUDGET_DEFAULT_OUTPUT_ESTIMATE_TOKENS",
     )
 
+    # Phase 4: Semantic Cache & AI Guardrails
+    semantic_cache_enabled: bool = Field(
+        default=True,
+        alias="SEMANTIC_CACHE_ENABLED",
+    )
+    semantic_cache_similarity_threshold: float = Field(
+        default=0.92,
+        ge=0.0,
+        le=1.0,
+        alias="SEMANTIC_CACHE_SIMILARITY_THRESHOLD",
+    )
+    semantic_cache_ttl_seconds: int = Field(
+        default=3600,
+        ge=1,
+        le=2_592_000,
+        alias="SEMANTIC_CACHE_TTL_SECONDS",
+    )
+    semantic_cache_fail_open: bool = Field(
+        default=True,
+        alias="SEMANTIC_CACHE_FAIL_OPEN",
+    )
+    embedding_provider: Literal["gemini", "openai"] = Field(
+        default="gemini",
+        alias="EMBEDDING_PROVIDER",
+    )
+    embedding_model: str = Field(
+        default="gemini-embedding-001",
+        alias="EMBEDDING_MODEL",
+    )
+    embedding_dimensions: int = Field(
+        default=768,
+        ge=64,
+        le=3072,
+        alias="EMBEDDING_DIMENSIONS",
+    )
+    guardrail_max_input_chars: int = Field(
+        default=100_000,
+        ge=100,
+        le=2_000_000,
+        alias="GUARDRAIL_MAX_INPUT_CHARS",
+    )
+    guardrail_fail_closed: bool = Field(
+        default=True,
+        alias="GUARDRAIL_FAIL_CLOSED",
+    )
+
     # Security
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
 

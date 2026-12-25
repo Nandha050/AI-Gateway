@@ -204,3 +204,23 @@ class BudgetExceededError(GatewayError):
             code=code,
             extra={"budget": budget_info} if budget_info else None,
         )
+
+
+class GuardrailViolationError(GatewayError):
+    """Raised when input or output guardrails block a request or response."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "guardrail_violation",
+        rule: str | None = None,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            error_type="guardrail_violation",
+            code=code,
+            extra={"rule": rule} if rule else None,
+        )

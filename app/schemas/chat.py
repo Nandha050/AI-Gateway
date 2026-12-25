@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ChatRole = Literal["system", "user", "assistant", "tool"]
 
@@ -71,6 +71,23 @@ class ChatMessage(BaseModel):
     name: str | None = None
 
 
+class JsonSchemaSpec(BaseModel):
+    """Structured output JSON schema specification."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str = Field(default="response", min_length=1, max_length=128)
+    schema_def: dict[str, Any] = Field(alias="schema")
+    strict: bool | None = None
+
+
+class ResponseFormat(BaseModel):
+    """OpenAI-compatible response_format field supporting JSON and JSON Schema."""
+
+    type: Literal["text", "json_object", "json_schema"] = "text"
+    json_schema: JsonSchemaSpec | None = None
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request body."""
 
@@ -82,6 +99,7 @@ class ChatCompletionRequest(BaseModel):
     stop: str | list[str] | None = None
     tools: list[ToolDefinition] | None = None
     tool_choice: ToolChoice | None = None
+    response_format: ResponseFormat | None = None
 
     @field_validator("model")
     @classmethod

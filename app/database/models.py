@@ -14,9 +14,11 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     Uuid,
     func,
 )
+from sqlalchemy.types import UserDefinedType
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.connection import Base
@@ -459,4 +461,238 @@ class ProviderAttemptRecord(Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+
+
+class PgVectorType(UserDefinedType):
+    """Native pgvector column type used on PostgreSQL (falls back to Text on SQLite)."""
+
+    cache_ok = True
+
+    def __init__(self, dimensions: int = 768) -> None:
+        self.dimensions = dimensions
+
+    def get_col_spec(self, **_kw) -> str:
+        return f"vector({self.dimensions})"
+
+
+class SemanticCacheEntry(Base):
+    """Team-isolated semantic cache entry storing vector embedding and response."""
+
+    __tablename__ = "semantic_cache_entries"
+    __table_args__ = (
+        CheckConstraint(
+            "cache_status IN ('active', 'invalidated', 'expired')",
+            name="ck_semantic_cache_status",
+        ),
+        Index(
+            "ix_semantic_cache_lookup",
+            "team_id",
+            "request_fingerprint",
+            "cache_status",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    request_embedding: Mapped[str] = mapped_column(
+        Text().with_variant(PgVectorType(768), "postgresql"),
+        nullable=False,
+    )
+    embedding_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    embedding_version: Mapped[str] = mapped_column(String(64), nullable=False, default="v1")
+    response_data: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    generation_configuration: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    cached_prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cached_completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cached_total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    original_cost_inr: Mapped[Decimal] = mapped_column(
+        Numeric(18, 6),
+        nullable=False,
+        default=Decimal("0"),
+    )
+    cache_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="active",
+        server_default="active",
+    )
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
+class CacheTeamConfig(Base):
+    """Per-team semantic cache configuration overrides."""
+
+    __tablename__ = "cache_team_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    similarity_threshold: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 4),
+        nullable=True,
+        default=None,
+    )
+    ttl_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class CacheAnalyticsEvent(Base):
+    """Tracks every cache lookup outcome and estimated provider cost avoided."""
+
+    __tablename__ = "cache_analytics_events"
+    __table_args__ = (
+        Index("ix_cache_events_team_created", "team_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    cache_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("semantic_cache_entries.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    similarity: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    estimated_cost_avoided_inr: Mapped[Decimal] = mapped_column(
+        Numeric(18, 6),
+        nullable=False,
+        default=Decimal("0"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
+
+
+class GuardrailPolicy(Base):
+    """Team-scoped AI guardrail configuration."""
+
+    __tablename__ = "guardrail_policies"
+    __table_args__ = (
+        CheckConstraint("pii_action IN ('redact', 'block')", name="ck_guardrail_pii_action"),
+        CheckConstraint(
+            "topic_filter_action IN ('block', 'log_only')",
+            name="ck_guardrail_topic_action",
+        ),
+        CheckConstraint(
+            "max_repair_attempts >= 0 AND max_repair_attempts <= 1",
+            name="ck_guardrail_max_repair",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    pii_detection_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    pii_action: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="redact", server_default="redact"
+    )
+    blocked_topics: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    topic_filter_action: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="block", server_default="block"
+    )
+    input_validation_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    output_validation_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    json_repair_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    max_repair_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class GuardrailAuditLog(Base):
+    """Audit event log for guardrails — never stores raw PII or prompt content."""
+
+    __tablename__ = "guardrail_audit_logs"
+    __table_args__ = (
+        Index("ix_guardrail_audit_team_created", "team_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    guardrail_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    rule_identifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    detection_result: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
     )
