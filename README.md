@@ -6,6 +6,8 @@ Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in
 
 ### Documentation
 
+- [docs/refund-agent.md](docs/refund-agent.md) — Phase 7 Refund Resolution Agent (M8), mock orders, tools, evaluator hooks (`EVAL_API_ENABLED`)
+
 - [Architecture & Circuit Breaker](docs/architecture.md)
 - [API Reference & curl Examples](docs/api-reference.md)
 - [Routing Strategies, Retry & Fallback](docs/routing-strategies.md)
