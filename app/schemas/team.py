@@ -48,6 +48,7 @@ class ApiKeyCreate(BaseModel):
     """Request schema to create a team API key."""
 
     name: str = Field(..., min_length=1, max_length=255)
+    role: str = Field(default="admin", pattern=r"^(admin|member|reader)$")
 
     @field_validator("name")
     @classmethod
@@ -68,6 +69,7 @@ class ApiKeyResponse(BaseModel):
     key_prefix: str
     name: str
     status: ApiKeyStatus
+    role: str = "admin"
     created_at: datetime
     last_used_at: datetime | None = None
 

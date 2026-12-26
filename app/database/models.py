@@ -9,12 +9,14 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -127,6 +129,12 @@ class ApiKey(Base):
         Integer,
         nullable=True,
         default=None,
+    )
+    role: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="admin",
+        server_default="admin",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -418,6 +426,24 @@ class UsageRecord(Base):
     is_streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     provider_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    usage_source: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="production",
+        server_default="production",
+        index=True,
+    )
+    evaluation_run_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        default=None,
+        index=True,
+    )
+    prompt_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -695,4 +721,351 @@ class GuardrailAuditLog(Base):
         nullable=False,
         server_default=func.now(),
         index=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: Prompt Registry (M6) & Evaluation Engine
+# ---------------------------------------------------------------------------
+
+
+class PromptVersionStatus(StrEnum):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
+
+
+class EvaluationRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class Prompt(Base):
+    """Team-owned reusable prompt definition with immutable version pointer."""
+
+    __tablename__ = "prompts"
+    __table_args__ = (
+        UniqueConstraint("team_id", "slug", name="uq_prompts_team_slug"),
+        Index("ix_prompts_team_category", "team_id", "category"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    category: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="custom", server_default="custom"
+    )
+    tags: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default="[]")
+    active_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(
+            "prompt_versions.id",
+            name="fk_prompts_active_version_id",
+            ondelete="SET NULL",
+            use_alter=True,
+        ),
+        nullable=True,
+        default=None,
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="system", server_default="system"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class PromptVersion(Base):
+    """Sequential prompt version; published versions are strictly immutable."""
+
+    __tablename__ = "prompt_versions"
+    __table_args__ = (
+        UniqueConstraint("prompt_id", "version_number", name="uq_prompt_versions_prompt_num"),
+        CheckConstraint(
+            "status IN ('draft', 'published', 'archived')",
+            name="ck_prompt_versions_status",
+        ),
+        Index("ix_prompt_versions_prompt_status", "prompt_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    prompt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("prompts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=PromptVersionStatus.DRAFT.value,
+        server_default=PromptVersionStatus.DRAFT.value,
+    )
+    messages: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    variable_schema: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    model_preferences: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
+    generation_config: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
+    response_format: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    change_notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="system", server_default="system"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+
+
+class PromptAuditLog(Base):
+    """Immutable audit trail for prompt creation, edits, publishes, and rollbacks."""
+
+    __tablename__ = "prompt_audit_logs"
+    __table_args__ = (
+        Index("ix_prompt_audit_team_created", "team_id", "created_at"),
+        Index("ix_prompt_audit_prompt_created", "prompt_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    prompt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("prompts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("prompt_versions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    details: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+class EvaluationDataset(Base):
+    """Team-isolated versioned dataset containing repeatable evaluation cases."""
+
+    __tablename__ = "evaluation_datasets"
+    __table_args__ = (Index("ix_eval_datasets_team_created", "team_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    dataset_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="system", server_default="system"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class EvaluationCase(Base):
+    """Single repeatable test case inside an evaluation dataset."""
+
+    __tablename__ = "evaluation_cases"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "case_number", name="uq_eval_cases_dataset_num"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_datasets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    case_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    input_data: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    expected_output: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    evaluation_config: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
+    metadata_json: Mapped[str] = mapped_column(
+        "metadata", Text, nullable=False, default="{}", server_default="{}"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EvaluationRun(Base):
+    """Tracks an asynchronous evaluation job executing through the central gateway."""
+
+    __tablename__ = "evaluation_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="ck_eval_runs_status",
+        ),
+        Index("ix_eval_runs_team_created", "team_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    dataset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_datasets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    dataset_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    dataset_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    run_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=EvaluationRunStatus.QUEUED.value,
+        server_default=EvaluationRunStatus.QUEUED.value,
+        index=True,
+    )
+    configuration: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    spending_limit_inr: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 6), nullable=True, default=None
+    )
+    total_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    progress_percentage: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0.00"), server_default="0.00"
+    )
+    total_cost_inr: Mapped[Decimal] = mapped_column(
+        Numeric(18, 6), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    metrics_summary: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="system", server_default="system"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EvaluationResult(Base):
+    """Per-(case, prompt_version, model) result measured via real gateway execution."""
+
+    __tablename__ = "evaluation_results"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'failed', 'cancelled', 'budget_exceeded')",
+            name="ck_eval_results_status",
+        ),
+        Index("ix_eval_results_run_id", "run_id"),
+        Index("ix_eval_results_prompt_version", "prompt_id", "prompt_version_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    case_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    case_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    prompt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    prompt_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    prompt_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requested_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    actual_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actual_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    generated_output: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    scores: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actual_cost_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="success")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EvaluationComparison(Base):
+    """Saved comparison snapshot across evaluation runs/prompt versions/models."""
+
+    __tablename__ = "evaluation_comparisons"
+    __table_args__ = (Index("ix_eval_comparisons_team_created", "team_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    run_ids: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    weights: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_by: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="system", server_default="system"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -39,6 +39,7 @@ class ApiKeyService:
             key_hash=generated.key_hash,
             key_prefix=generated.key_prefix,
             name=payload.name,
+            role=payload.role,
             status=ApiKeyStatus.ACTIVE.value,
         )
         self._session.add(record)

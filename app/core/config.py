@@ -204,6 +204,45 @@ class Settings(BaseSettings):
         alias="GUARDRAIL_FAIL_CLOSED",
     )
 
+    # Phase 5: Prompt Registry & Evaluation Engine
+    eval_max_concurrency: int = Field(
+        default=4,
+        ge=1,
+        le=32,
+        alias="EVAL_MAX_CONCURRENCY",
+    )
+    eval_case_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        le=600.0,
+        alias="EVAL_CASE_TIMEOUT_SECONDS",
+    )
+    eval_max_upload_bytes: int = Field(
+        default=5_242_880,
+        ge=1024,
+        le=52_428_800,
+        alias="EVAL_MAX_UPLOAD_BYTES",
+    )
+    eval_max_dataset_rows: int = Field(
+        default=1000,
+        ge=1,
+        le=10_000,
+        alias="EVAL_MAX_DATASET_ROWS",
+    )
+    eval_default_spending_limit_inr: Decimal = Field(
+        default=Decimal("500.00"),
+        ge=Decimal("0"),
+        alias="EVAL_DEFAULT_SPENDING_LIMIT_INR",
+    )
+    eval_cache_enabled: bool = Field(
+        default=False,
+        alias="EVAL_CACHE_ENABLED",
+    )
+    eval_llm_judge_model: str = Field(
+        default="",
+        alias="EVAL_LLM_JUDGE_MODEL",
+    )
+
     # Security
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
 

@@ -224,3 +224,60 @@ class GuardrailViolationError(GatewayError):
             code=code,
             extra={"rule": rule} if rule else None,
         )
+
+
+class ForbiddenError(GatewayError):
+    """HTTP 403 raised when an API key lacks role permission for an action."""
+
+    def __init__(
+        self,
+        message: str = "You do not have permission to perform this action.",
+        *,
+        code: str = "forbidden",
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status.HTTP_403_FORBIDDEN,
+            error_type="permission_error",
+            code=code,
+        )
+
+
+class PromptValidationError(GatewayError):
+    """HTTP 400 raised for invalid prompt templates, variables, or immutable edits."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "prompt_validation_error",
+        param: str | None = None,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            error_type="invalid_request_error",
+            code=code,
+            param=param,
+        )
+
+
+class EvaluationValidationError(GatewayError):
+    """HTTP 400 raised for invalid dataset imports, evaluation configs, or scorer options."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "evaluation_validation_error",
+        param: str | None = None,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            error_type="invalid_request_error",
+            code=code,
+            param=param,
+        )
