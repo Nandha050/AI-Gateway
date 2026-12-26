@@ -34,8 +34,19 @@ import type {
   UsageHistoryResponse,
   UsageSummary,
 } from "./types/gateway";
+import { PromptsPanel } from "./components/prompts/PromptsPanel";
+import { EvaluationsPanel } from "./components/evaluations/EvaluationsPanel";
 
-type Tab = "tester" | "usage" | "budgets" | "rate-limits" | "cache" | "guardrails" | "audit";
+type Tab =
+  | "tester"
+  | "usage"
+  | "budgets"
+  | "rate-limits"
+  | "cache"
+  | "guardrails"
+  | "audit"
+  | "prompts"
+  | "evaluations";
 
 const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
   type: "function",
@@ -409,13 +420,15 @@ export function App() {
     { id: "cache", label: "Semantic Cache" },
     { id: "guardrails", label: "Guardrails" },
     { id: "audit", label: "Guardrail Audit" },
+    { id: "prompts", label: "Prompts" },
+    { id: "evaluations", label: "Evaluations" },
   ];
 
   return (
     <main style={{ maxWidth: 1020, margin: "2rem auto", fontFamily: "system-ui, sans-serif", padding: "0 1rem" }}>
       <h1>Tomato AI Gateway Tester</h1>
       <p style={{ color: "#555" }}>
-        Phase 4 tester: routing, streaming, tool calling, cost/budgets, RPM limits, semantic caching, and AI guardrails.
+        Phase 5 tester: routing, streaming, tool calling, cost/budgets, RPM limits, semantic caching, guardrails, prompt registry, and evaluations.
       </p>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "1rem" }}>
@@ -712,6 +725,24 @@ export function App() {
             </>
           )}
         </section>
+      )}
+
+      {tab === "prompts" && (
+        <PromptsPanel
+          baseUrl={baseUrl}
+          apiKey={apiKey}
+          onError={setError}
+          onNotice={setNotice}
+        />
+      )}
+
+      {tab === "evaluations" && (
+        <EvaluationsPanel
+          baseUrl={baseUrl}
+          apiKey={apiKey}
+          onError={setError}
+          onNotice={setNotice}
+        />
       )}
     </main>
   );

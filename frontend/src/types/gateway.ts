@@ -218,3 +218,166 @@ export interface GuardrailTestResponse {
   blocked_topic_matched: boolean;
   blocked_topic_rule: string | null;
 }
+
+// Phase 5: Prompt Registry & Evaluation Engine
+
+export interface PromptMessageTemplate {
+  role: "system" | "developer" | "user" | "assistant";
+  content: string;
+}
+
+export interface PromptVariableDef {
+  name: string;
+  type: "string" | "number" | "integer" | "boolean" | "array" | "object";
+  required: boolean;
+  default?: unknown;
+  description?: string;
+}
+
+export interface PromptItem {
+  id: string;
+  team_id: string;
+  name: string;
+  slug: string;
+  description: string;
+  category: string;
+  tags: string[];
+  active_version_id: string | null;
+  active_version_number: number | null;
+  latest_version_number: number | null;
+  latest_draft_version_number: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PromptListResponse {
+  items: PromptItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PromptVersionItem {
+  id: string;
+  prompt_id: string;
+  version_number: number;
+  status: "draft" | "published" | "archived";
+  messages: PromptMessageTemplate[];
+  variable_schema: PromptVariableDef[];
+  model_preferences: { default_model: string; routing_strategy?: string | null };
+  generation_config: { temperature?: number | null; max_tokens?: number | null };
+  response_format?: Record<string, unknown> | null;
+  content_hash: string;
+  change_notes: string;
+  created_by: string;
+  created_at: string;
+  published_at: string | null;
+}
+
+export interface PromptVersionCompare {
+  prompt_id: string;
+  from_version_number: number;
+  to_version_number: number;
+  content_changed: boolean;
+  unified_diff: string;
+  metadata_changes: Record<string, unknown>;
+}
+
+export interface DatasetItem {
+  id: string;
+  name: string;
+  description: string;
+  dataset_version: number;
+  case_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DatasetListResponse {
+  items: DatasetItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface EvalRunItem {
+  id: string;
+  dataset_id: string | null;
+  dataset_name: string;
+  dataset_version: number;
+  run_name: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  spending_limit_inr: string | null;
+  total_cases: number;
+  completed_cases: number;
+  failed_cases: number;
+  progress_percentage: string;
+  total_cost_inr: string;
+  total_tokens: number;
+  metrics_summary: Record<string, unknown>;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface EvalRunListResponse {
+  items: EvalRunItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface EvalConfigMetric {
+  label: string;
+  prompt_version: string;
+  requested_model: string;
+  total_cases: number;
+  successful_cases: number;
+  failed_cases: number;
+  failure_rate_percent: number | null;
+  exact_match_accuracy: number | null;
+  contains_match_score: number | null;
+  json_schema_pass_rate: number | null;
+  llm_judge_score: number | null;
+  quality_score: number | null;
+  overall_score: number;
+  avg_latency_ms: number | null;
+  p50_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  total_tokens: number | null;
+  total_cost_inr: string;
+}
+
+export interface EvalReportResponse {
+  run: EvalRunItem;
+  configurations: EvalConfigMetric[];
+  winners: Record<string, string | null>;
+  scoring_methodology: Record<string, unknown>;
+}
+
+export interface EvalResultItem {
+  id: string;
+  case_number: number;
+  prompt_version_number: number | null;
+  requested_model: string;
+  actual_provider: string | null;
+  actual_model: string | null;
+  generated_output: string;
+  scores: Record<string, { score: number | null; passed: boolean | null; error?: string }>;
+  total_tokens: number | null;
+  actual_cost_inr: string | null;
+  latency_ms: number | null;
+  status: string;
+  error_message: string | null;
+}
+
+export interface EvalResultsResponse {
+  items: EvalResultItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}

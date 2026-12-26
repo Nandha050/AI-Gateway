@@ -6,10 +6,22 @@ import type {
   CacheStats,
   ChatCompletionRequest,
   ChatCompletionResult,
+  DatasetItem,
+  DatasetListResponse,
+  EvalReportResponse,
+  EvalResultsResponse,
+  EvalRunItem,
+  EvalRunListResponse,
   GatewayCallOptions,
   GuardrailAuditResponse,
   GuardrailPolicy,
   GuardrailTestResponse,
+  PromptItem,
+  PromptListResponse,
+  PromptMessageTemplate,
+  PromptVariableDef,
+  PromptVersionCompare,
+  PromptVersionItem,
   RoutingHeaders,
   TeamBudget,
   TeamBudgetUpsert,
@@ -302,4 +314,229 @@ export function testGuardrailText(
     method: "POST",
     body: JSON.stringify({ text }),
   });
+}
+
+
+// Phase 5: Prompt Registry
+export function fetchPrompts(
+  baseUrl: string,
+  apiKey: string,
+  search = "",
+  category = ""
+): Promise<PromptListResponse> {
+  const params = new URLSearchParams({ page: "1", page_size: "50" });
+  if (search.trim()) params.set("search", search.trim());
+  if (category.trim()) params.set("category", category.trim());
+  return apiRequest<PromptListResponse>(baseUrl, apiKey, `/api/prompts?${params.toString()}`);
+}
+
+export function createPrompt(
+  baseUrl: string,
+  apiKey: string,
+  payload: {
+    name: string;
+    description?: string;
+    category?: string;
+    messages?: PromptMessageTemplate[];
+    variable_schema?: PromptVariableDef[];
+    change_notes?: string;
+  }
+): Promise<PromptItem> {
+  return apiRequest<PromptItem>(baseUrl, apiKey, "/api/prompts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchPromptVersions(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string
+): Promise<PromptVersionItem[]> {
+  return apiRequest<PromptVersionItem[]>(baseUrl, apiKey, `/api/prompts/${promptId}/versions`);
+}
+
+export function createPromptVersion(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  payload: {
+    messages: PromptMessageTemplate[];
+    variable_schema: PromptVariableDef[];
+    model_preferences: { default_model: string };
+    generation_config: { temperature?: number | null; max_tokens?: number | null };
+    change_notes: string;
+  }
+): Promise<PromptVersionItem> {
+  return apiRequest<PromptVersionItem>(baseUrl, apiKey, `/api/prompts/${promptId}/versions`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function publishPromptVersion(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  versionId: string
+): Promise<PromptVersionItem> {
+  return apiRequest<PromptVersionItem>(
+    baseUrl,
+    apiKey,
+    `/api/prompts/${promptId}/versions/${versionId}/publish`,
+    { method: "POST", body: JSON.stringify({ archive_previous: false }) }
+  );
+}
+
+export function rollbackPromptVersion(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  versionId: string,
+  reason: string
+): Promise<PromptItem> {
+  return apiRequest<PromptItem>(
+    baseUrl,
+    apiKey,
+    `/api/prompts/${promptId}/versions/${versionId}/rollback`,
+    { method: "POST", body: JSON.stringify({ reason }) }
+  );
+}
+
+export function comparePromptVersions(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  fromVersionId: string,
+  toVersionId: string
+): Promise<PromptVersionCompare> {
+  return apiRequest<PromptVersionCompare>(
+    baseUrl,
+    apiKey,
+    `/api/prompts/${promptId}/versions/compare?from_version_id=${fromVersionId}&to_version_id=${toVersionId}`
+  );
+}
+
+export function previewPrompt(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  versionId: string,
+  variables: Record<string, unknown>
+): Promise<{ messages: PromptMessageTemplate[] }> {
+  return apiRequest<{ messages: PromptMessageTemplate[] }>(
+    baseUrl,
+    apiKey,
+    `/api/prompts/${promptId}/preview`,
+    { method: "POST", body: JSON.stringify({ version_id: versionId, variables }) }
+  );
+}
+
+export function executePrompt(
+  baseUrl: string,
+  apiKey: string,
+  promptId: string,
+  payload: { variables: Record<string, unknown>; model?: string }
+): Promise<{ choices?: Array<{ message?: { content?: string } }>; model?: string }> {
+  return apiRequest(baseUrl, apiKey, `/api/prompts/${promptId}/execute`, {
+    method: "POST",
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
+}
+
+// Phase 5: Datasets & Evaluations
+export function fetchDatasets(baseUrl: string, apiKey: string): Promise<DatasetListResponse> {
+  return apiRequest<DatasetListResponse>(baseUrl, apiKey, "/api/eval/datasets?page=1&page_size=50");
+}
+
+export function createDataset(
+  baseUrl: string,
+  apiKey: string,
+  payload: { name: string; description?: string }
+): Promise<DatasetItem> {
+  return apiRequest<DatasetItem>(baseUrl, apiKey, "/api/eval/datasets", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function importDatasetCases(
+  baseUrl: string,
+  apiKey: string,
+  datasetId: string,
+  format: "json" | "jsonl",
+  content: string
+): Promise<{ imported_count: number; dataset_version: number; total_case_count: number }> {
+  return apiRequest(baseUrl, apiKey, `/api/eval/datasets/${datasetId}/import`, {
+    method: "POST",
+    body: JSON.stringify({ format, content }),
+  });
+}
+
+export async function exportDatasetText(
+  baseUrl: string,
+  apiKey: string,
+  datasetId: string,
+  format: "json" | "jsonl"
+): Promise<string> {
+  const response = await fetch(
+    normalizeUrl(baseUrl, `/api/eval/datasets/${datasetId}/export?format=${format}`),
+    { headers: { Authorization: `Bearer ${apiKey.trim()}` } }
+  );
+  if (!response.ok) throw new Error(`Export failed: HTTP ${response.status}`);
+  return response.text();
+}
+
+export function fetchEvalRuns(baseUrl: string, apiKey: string): Promise<EvalRunListResponse> {
+  return apiRequest<EvalRunListResponse>(baseUrl, apiKey, "/api/eval/runs?page=1&page_size=30");
+}
+
+export function createEvalRun(
+  baseUrl: string,
+  apiKey: string,
+  payload: {
+    name: string;
+    dataset_id: string;
+    prompt_id: string;
+    prompt_version_ids: string[];
+    models: string[];
+    scorers: string[];
+    max_concurrency: number;
+    spending_limit_inr?: number;
+  }
+): Promise<EvalRunItem> {
+  return apiRequest<EvalRunItem>(baseUrl, apiKey, "/api/eval/runs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelEvalRun(
+  baseUrl: string,
+  apiKey: string,
+  runId: string
+): Promise<EvalRunItem> {
+  return apiRequest<EvalRunItem>(baseUrl, apiKey, `/api/eval/runs/${runId}/cancel`, {
+    method: "POST",
+  });
+}
+
+export function fetchEvalReport(
+  baseUrl: string,
+  apiKey: string,
+  runId: string
+): Promise<EvalReportResponse> {
+  return apiRequest<EvalReportResponse>(baseUrl, apiKey, `/api/eval/runs/${runId}/report`);
+}
+
+export function fetchEvalResults(
+  baseUrl: string,
+  apiKey: string,
+  runId: string
+): Promise<EvalResultsResponse> {
+  return apiRequest<EvalResultsResponse>(
+    baseUrl,
+    apiKey,
+    `/api/eval/runs/${runId}/results?page=1&page_size=100`
+  );
 }
