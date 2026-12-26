@@ -14,6 +14,7 @@ from app.api.routes import (
     cache,
     chat,
     datasets,
+    eval_hooks,
     evaluations,
     guardrails,
     health,
@@ -22,6 +23,7 @@ from app.api.routes import (
     prompts,
     providers,
     rate_limits,
+    refund_agent,
     routing,
     teams,
     traces,
@@ -52,6 +54,8 @@ from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.providers.registry import ProviderRegistry
+from app.refund_agent.gateway_client import TomatoGatewayClient
+from app.refund_agent.service import RefundAgentService
 from app.services.budget_service import BudgetService
 from app.services.cache_analytics_service import CacheAnalyticsService
 from app.services.cost_calculation_service import CostCalculationService
@@ -90,6 +94,7 @@ def create_app(
     rate_limit_service: RateLimitService | None = None,
     embedding_provider: BaseEmbeddingProvider | None = None,
     trace_publisher: TracePublisher | None = None,
+    refund_gateway_client: TomatoGatewayClient | None = None,
 ) -> FastAPI:
     """Application factory enabling clean configuration and test isolation."""
     resolved_settings = settings or get_settings()
@@ -248,8 +253,19 @@ def create_app(
         app.state.evaluation_runner = resolved_eval_runner
         app.state.comparison_service = ComparisonService()
 
+        resolved_refund_gateway = refund_gateway_client or TomatoGatewayClient(
+            base_url=resolved_settings.tomato_gateway_url,
+            timeout_seconds=resolved_settings.refund_agent_timeout_seconds,
+        )
+        owns_refund_gateway = refund_gateway_client is None
+        resolved_refund_service = RefundAgentService(
+            settings=resolved_settings,
+            gateway_client=resolved_refund_gateway,
+        )
+        app.state.refund_agent_service = resolved_refund_service
+
         logger.info(
-            "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s)",
+            "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s, refund_agent=%s, eval_api=%s)",
             resolved_settings.app_name,
             resolved_settings.app_version,
             resolved_settings.environment,
@@ -257,12 +273,16 @@ def create_app(
             resolved_settings.tomato_chaos_enabled,
             resolved_settings.semantic_cache_enabled,
             resolved_embedding.model_name,
+            resolved_settings.refund_agent_enabled,
+            resolved_settings.eval_api_enabled,
         )
 
         try:
             yield
         finally:
             await resolved_eval_runner.shutdown()
+            if owns_refund_gateway:
+                await resolved_refund_service.close()
             if owns_embedding:
                 await resolved_embedding.close()
             if owns_registry:
@@ -396,6 +416,11 @@ def create_app(
     app.include_router(evaluations.router)
     app.include_router(traces.router)
     app.include_router(observability.router)
+    app.include_router(refund_agent.router)
+
+    if resolved_settings.eval_api_enabled:
+        app.include_router(eval_hooks.router)
+        logger.info("Evaluator hook endpoints enabled (/api/eval/team, /api/eval/providers).")
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

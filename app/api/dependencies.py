@@ -27,6 +27,7 @@ from app.observability.trace_analytics import TraceAnalyticsService
 from app.observability.trace_publisher import TracePublisher
 from app.prompts.prompt_service import PromptService
 from app.providers.registry import ProviderRegistry
+from app.refund_agent.service import RefundAgentService
 from app.services.api_key_service import ApiKeyService
 from app.services.budget_service import BudgetService
 from app.services.cache_analytics_service import CacheAnalyticsService
@@ -131,6 +132,10 @@ def get_trace_publisher(request: Request) -> TracePublisher:
 
 def get_trace_analytics_service(request: Request) -> TraceAnalyticsService:
     return request.app.state.trace_analytics_service
+
+
+def get_refund_agent_service(request: Request) -> RefundAgentService:
+    return request.app.state.refund_agent_service
 
 
 async def get_db_session(
