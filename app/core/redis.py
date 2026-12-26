@@ -26,14 +26,14 @@ class RedisManager:
             raise RuntimeError("Redis client has not been initialized.")
         return self._client
 
-    async def connect(self) -> None:
+    async def connect(self, *, socket_timeout: float | None = 5.0) -> None:
         """Initialize the async Redis client and verify connectivity."""
         self._client = from_url(
             self._url,
             encoding="utf-8",
             decode_responses=True,
             socket_connect_timeout=5,
-            socket_timeout=5,
+            socket_timeout=socket_timeout,
         )
         ok, err = await self.check_connectivity()
         if not ok:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from redis.exceptions import ResponseError
+from redis.exceptions import ResponseError, TimeoutError as RedisTimeoutError
 
 from app.core.redis import RedisManager
 
@@ -54,13 +54,16 @@ class TraceStreamConsumer:
 
     async def read_batch(self) -> list[tuple[str, dict[str, str]]]:
         """Read new unacknowledged messages for this consumer group."""
-        resp = await self._redis.client.xreadgroup(
-            groupname=self._group,
-            consumername=self._consumer,
-            streams={self._stream: ">"},
-            count=self._batch_size,
-            block=self._block_ms,
-        )
+        try:
+            resp = await self._redis.client.xreadgroup(
+                groupname=self._group,
+                consumername=self._consumer,
+                streams={self._stream: ">"},
+                count=self._batch_size,
+                block=self._block_ms,
+            )
+        except RedisTimeoutError:
+            return []
         items: list[tuple[str, dict[str, str]]] = []
         for _stream, entries in resp or []:
             for msg_id, fields in entries:

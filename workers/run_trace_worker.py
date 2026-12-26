@@ -19,7 +19,10 @@ async def main() -> None:
 
     db_manager = DatabaseManager(settings)
     redis_manager = RedisManager(settings)
-    await redis_manager.connect()
+    # Blocking XREADGROUP timeout must be strictly shorter than the socket timeout.
+    await redis_manager.connect(
+        socket_timeout=(settings.trace_worker_block_ms / 1000.0) + 10.0
+    )
 
     worker = TraceWorker(
         settings=settings,

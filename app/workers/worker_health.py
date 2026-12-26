@@ -61,3 +61,20 @@ async def list_active_workers(redis_manager: RedisManager) -> list[dict[str, Any
     except Exception as exc:
         logger.warning("Failed to list trace workers: %s", exc)
     return workers
+
+
+if __name__ == "__main__":
+    import asyncio
+    from app.core.config import get_settings
+
+    async def _check() -> int:
+        s = get_settings()
+        rm = RedisManager(s)
+        await rm.connect(socket_timeout=3.0)
+        try:
+            workers = await list_active_workers(rm)
+            return 0 if workers else 1
+        finally:
+            await rm.close()
+
+    raise SystemExit(asyncio.run(_check()))
