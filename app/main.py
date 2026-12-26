@@ -17,12 +17,14 @@ from app.api.routes import (
     evaluations,
     guardrails,
     health,
+    observability,
     pricing,
     prompts,
     providers,
     rate_limits,
     routing,
     teams,
+    traces,
     usage,
 )
 from app.cache.embedding_service import BaseEmbeddingProvider, build_embedding_provider
@@ -42,6 +44,8 @@ from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.retry import RetryPolicy
 from app.gateway.router import GatewayRouter
 from app.guardrails.guardrail_engine import GuardrailEngine
+from app.observability.trace_analytics import TraceAnalyticsService
+from app.observability.trace_publisher import TracePublisher
 from app.prompts.prompt_service import PromptService
 from app.providers.base import BaseLLMProvider
 from app.providers.gemini_provider import GeminiProvider
@@ -85,6 +89,7 @@ def create_app(
     retry_policy: RetryPolicy | None = None,
     rate_limit_service: RateLimitService | None = None,
     embedding_provider: BaseEmbeddingProvider | None = None,
+    trace_publisher: TracePublisher | None = None,
 ) -> FastAPI:
     """Application factory enabling clean configuration and test isolation."""
     resolved_settings = settings or get_settings()
@@ -198,6 +203,12 @@ def create_app(
         app.state.guardrail_engine = resolved_guardrail_engine
         app.state.guardrail_audit_service = resolved_guardrail_audit
         app.state.gateway_router = resolved_router
+        resolved_trace_publisher = trace_publisher or TracePublisher.from_settings(
+            resolved_settings,
+            app.state.redis_manager if owns_redis else None,
+        )
+        app.state.trace_publisher = resolved_trace_publisher
+        app.state.trace_analytics_service = TraceAnalyticsService()
         app.state.gateway_orchestrator = GatewayOrchestrator(
             registry=app.state.provider_registry,
             catalog=resolved_catalog,
@@ -213,6 +224,7 @@ def create_app(
             semantic_cache=resolved_cache,
             guardrail_engine=resolved_guardrail_engine,
             guardrail_audit_service=resolved_guardrail_audit,
+            trace_publisher=resolved_trace_publisher,
         )
         resolved_prompt_service = PromptService()
         resolved_dataset_service = DatasetService(
@@ -264,7 +276,7 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
-        description="Enterprise-grade LLM Gateway (Phase 5: Prompt Registry & Evaluation Engine).",
+        description="Enterprise-grade LLM Gateway (Phase 6: Observability & Distributed Tracing).",
         lifespan=lifespan,
     )
 
@@ -382,6 +394,8 @@ def create_app(
     app.include_router(prompts.router)
     app.include_router(datasets.router)
     app.include_router(evaluations.router)
+    app.include_router(traces.router)
+    app.include_router(observability.router)
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

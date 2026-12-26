@@ -6,11 +6,13 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from app.cache.semantic_cache import CacheLookupOutcome, SemanticCacheService
 from app.core.config import Settings
 from app.core.errors import (
+    BudgetExceededError,
     ChaosFailureError,
     CircuitOpenError,
     GatewayError,
@@ -19,6 +21,9 @@ from app.core.errors import (
     ProviderError,
     ToolValidationError,
 )
+from app.observability.trace_context import build_trace_event
+from app.observability.trace_event import TraceStatus
+from app.observability.trace_publisher import TracePublisher
 from app.database.connection import DatabaseManager
 from app.database.models import Team
 from app.gateway.chaos import ChaosDirective, parse_chaos_header
@@ -74,6 +79,7 @@ class GatewayOrchestrator:
         semantic_cache: SemanticCacheService | None = None,
         guardrail_engine: GuardrailEngine | None = None,
         guardrail_audit_service: GuardrailAuditService | None = None,
+        trace_publisher: TracePublisher | None = None,
     ) -> None:
         self._registry = registry
         self._catalog = catalog
@@ -89,6 +95,57 @@ class GatewayOrchestrator:
         self._semantic_cache = semantic_cache
         self._guardrail_engine = guardrail_engine
         self._guardrail_audit_service = guardrail_audit_service
+        self._trace_publisher = trace_publisher
+
+    async def _emit_trace(
+        self,
+        *,
+        request_id: str,
+        team_id: uuid.UUID,
+        api_key_id: uuid.UUID | None,
+        request_type: str,
+        requested_model: str,
+        started_at: datetime,
+        status: TraceStatus,
+        http_status_code: int,
+        execution_trace: ExecutionTrace | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        total_tokens: int | None = None,
+        cost_inr: Decimal | None = None,
+        usage_is_estimated: bool = False,
+        time_to_first_token_ms: float | None = None,
+        guardrail_events: list[AuditEventDraft] | None = None,
+        error_code: str | None = None,
+        prompt_id: uuid.UUID | None = None,
+        prompt_version_id: uuid.UUID | None = None,
+        evaluation_run_id: str | None = None,
+    ) -> None:
+        if self._trace_publisher is None:
+            return
+        event = build_trace_event(
+            request_id=request_id,
+            team_id=team_id,
+            api_key_id=api_key_id,
+            request_type=request_type,
+            requested_model=requested_model,
+            started_at=started_at,
+            status=status,
+            http_status_code=http_status_code,
+            execution_trace=execution_trace,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            cost_inr=cost_inr,
+            usage_is_estimated=usage_is_estimated,
+            time_to_first_token_ms=time_to_first_token_ms,
+            guardrail_events=guardrail_events,
+            error_code=error_code,
+            prompt_id=prompt_id,
+            prompt_version_id=prompt_version_id,
+            evaluation_run_id=evaluation_run_id,
+        )
+        await self._trace_publisher.publish(event)
 
     @property
     def _accounting_enabled(self) -> bool:
@@ -319,9 +376,16 @@ class GatewayOrchestrator:
         bypass_cache: bool = False,
         usage_source: str = "production",
         evaluation_run_id: str | None = None,
+        prompt_id: uuid.UUID | None = None,
         prompt_version_id: uuid.UUID | None = None,
     ) -> tuple[ChatCompletionResponse, ExecutionTrace]:
         request_id = _new_request_id()
+        started_at = datetime.now(timezone.utc)
+        req_type = (
+            "evaluation"
+            if usage_source in {"evaluation", "evaluation_judge"}
+            else ("prompt_execute" if usage_source == "prompt_execute" else "chat_completion")
+        )
         policy = await self._load_guardrail_policy(team.id)
         audit_events: list[AuditEventDraft] = []
         had_pii = False
@@ -337,6 +401,21 @@ class GatewayOrchestrator:
                     team_id=team.id,
                     request_id=request_id,
                     events=blocked.audit_events,
+                )
+                await self._emit_trace(
+                    request_id=request_id,
+                    team_id=team.id,
+                    api_key_id=api_key_id,
+                    request_type=req_type,
+                    requested_model=request.model,
+                    started_at=started_at,
+                    status="blocked",
+                    http_status_code=blocked.error.status_code,
+                    guardrail_events=blocked.audit_events,
+                    error_code=blocked.error.code,
+                    prompt_id=prompt_id,
+                    prompt_version_id=prompt_version_id,
+                    evaluation_run_id=evaluation_run_id,
                 )
                 raise blocked.error
             working_request = guard_in.sanitized_request
@@ -394,6 +473,25 @@ class GatewayOrchestrator:
                 evaluation_run_id=evaluation_run_id,
                 prompt_version_id=prompt_version_id,
             )
+            await self._emit_trace(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request_type=req_type,
+                requested_model=request.model,
+                started_at=started_at,
+                status="success",
+                http_status_code=200,
+                execution_trace=trace,
+                input_tokens=0,
+                output_tokens=0,
+                total_tokens=0,
+                cost_inr=Decimal("0"),
+                guardrail_events=audit_events,
+                prompt_id=prompt_id,
+                prompt_version_id=prompt_version_id,
+                evaluation_run_id=evaluation_run_id,
+            )
             return cached_resp, trace
 
         # 3. Routing + Atomic budget reservation + Provider execution.
@@ -414,14 +512,33 @@ class GatewayOrchestrator:
         )
 
         primary_spec = plan.candidates[0]
-        reservation = await self._estimate_and_reserve(
-            team_id=team.id,
-            request_id=request_id,
-            provider=primary_spec.provider,
-            model=primary_spec.model,
-            estimated_input_tokens=plan.estimated_input_tokens,
-            request=working_request,
-        )
+        try:
+            reservation = await self._estimate_and_reserve(
+                team_id=team.id,
+                request_id=request_id,
+                provider=primary_spec.provider,
+                model=primary_spec.model,
+                estimated_input_tokens=plan.estimated_input_tokens,
+                request=working_request,
+            )
+        except BudgetExceededError as exc:
+            await self._emit_trace(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request_type=req_type,
+                requested_model=request.model,
+                started_at=started_at,
+                status="budget_exceeded",
+                http_status_code=exc.status_code,
+                execution_trace=trace,
+                guardrail_events=audit_events,
+                error_code=exc.code,
+                prompt_id=prompt_id,
+                prompt_version_id=prompt_version_id,
+                evaluation_run_id=evaluation_run_id,
+            )
+            raise
 
         failed_providers: set[str] = set()
         last_error: GatewayError | None = None
@@ -766,6 +883,26 @@ class GatewayOrchestrator:
                     "latency_ms": round(latency_ms, 1),
                 },
             )
+            await self._emit_trace(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request_type=req_type,
+                requested_model=request.model,
+                started_at=started_at,
+                status="success",
+                http_status_code=200,
+                execution_trace=trace,
+                input_tokens=response.usage.prompt_tokens if response.usage else None,
+                output_tokens=response.usage.completion_tokens if response.usage else None,
+                total_tokens=response.usage.total_tokens if response.usage else None,
+                cost_inr=primary_cost.cost_inr if primary_cost is not None else None,
+                usage_is_estimated=primary_cost.is_estimated if primary_cost is not None else False,
+                guardrail_events=audit_events,
+                prompt_id=prompt_id,
+                prompt_version_id=prompt_version_id,
+                evaluation_run_id=evaluation_run_id,
+            )
             return response, trace
 
         await self._record_audit_events(
@@ -782,6 +919,25 @@ class GatewayOrchestrator:
             is_streaming=False,
             actual_usage=None,
             output_text="",
+        )
+        fail_status_code = last_error.status_code if last_error is not None else 503
+        fail_code = last_error.code if last_error is not None else "no_eligible_provider"
+        fail_status: TraceStatus = "timeout" if fail_status_code == 504 else "error"
+        await self._emit_trace(
+            request_id=request_id,
+            team_id=team.id,
+            api_key_id=api_key_id,
+            request_type=req_type,
+            requested_model=request.model,
+            started_at=started_at,
+            status=fail_status,
+            http_status_code=fail_status_code,
+            execution_trace=trace,
+            guardrail_events=audit_events,
+            error_code=fail_code,
+            prompt_id=prompt_id,
+            prompt_version_id=prompt_version_id,
+            evaluation_run_id=evaluation_run_id,
         )
 
         if last_error is not None:
@@ -808,10 +964,12 @@ class GatewayOrchestrator:
         chaos_header: str | None = None,
         usage_source: str = "production",
         evaluation_run_id: str | None = None,
+        prompt_id: uuid.UUID | None = None,
         prompt_version_id: uuid.UUID | None = None,
     ) -> tuple[AsyncIterator[str], ExecutionTrace]:
         """Open a streaming response with guardrails, pre-first-chunk fallback, and full accounting."""
         request_id = _new_request_id()
+        started_at = datetime.now(timezone.utc)
         policy = await self._load_guardrail_policy(team.id)
         audit_events: list[AuditEventDraft] = []
         pii_redacted = False
@@ -854,14 +1012,33 @@ class GatewayOrchestrator:
         )
 
         primary_spec = plan.candidates[0]
-        reservation = await self._estimate_and_reserve(
-            team_id=team.id,
-            request_id=request_id,
-            provider=primary_spec.provider,
-            model=primary_spec.model,
-            estimated_input_tokens=plan.estimated_input_tokens,
-            request=working_request,
-        )
+        try:
+            reservation = await self._estimate_and_reserve(
+                team_id=team.id,
+                request_id=request_id,
+                provider=primary_spec.provider,
+                model=primary_spec.model,
+                estimated_input_tokens=plan.estimated_input_tokens,
+                request=working_request,
+            )
+        except BudgetExceededError as exc:
+            await self._emit_trace(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request_type="chat_stream",
+                requested_model=request.model,
+                started_at=started_at,
+                status="budget_exceeded",
+                http_status_code=exc.status_code,
+                execution_trace=trace,
+                guardrail_events=audit_events,
+                error_code=exc.code,
+                prompt_id=prompt_id,
+                prompt_version_id=prompt_version_id,
+                evaluation_run_id=evaluation_run_id,
+            )
+            raise
 
         failed_providers: set[str] = set()
         last_error: GatewayError | None = None
@@ -963,9 +1140,13 @@ class GatewayOrchestrator:
                 final_status = "error"
                 output_parts: list[str] = []
                 last_usage: UsageInfo | None = None
+                ttft_ms: float | None = None
+                stream_error_code: str | None = None
 
                 def _capture(chunk: ChatCompletionChunk) -> None:
-                    nonlocal last_usage
+                    nonlocal last_usage, ttft_ms
+                    if ttft_ms is None:
+                        ttft_ms = round((time.monotonic() - _started) * 1000.0, 2)
                     for choice in chunk.choices:
                         if choice.delta.content:
                             output_parts.append(choice.delta.content)
@@ -1029,7 +1210,7 @@ class GatewayOrchestrator:
                     await _safe_aclose(_iter)
                     if not completed_cleanly and is_probe:
                         await self._circuit_breaker.release_half_open_probe(_spec_provider)
-                    await self._finalize_accounting(
+                    stream_cost = await self._finalize_accounting(
                         request_id=request_id,
                         team_id=team.id,
                         api_key_id=api_key_id,
@@ -1043,6 +1224,33 @@ class GatewayOrchestrator:
                         usage_source=usage_source,
                         evaluation_run_id=evaluation_run_id,
                         prompt_version_id=prompt_version_id,
+                    )
+                    trace_st: TraceStatus = (
+                        "success"
+                        if final_status == "success"
+                        else ("cancelled" if final_status == "cancelled" else "error")
+                    )
+                    await self._emit_trace(
+                        request_id=request_id,
+                        team_id=team.id,
+                        api_key_id=api_key_id,
+                        request_type="chat_stream",
+                        requested_model=request.model,
+                        started_at=started_at,
+                        status=trace_st,
+                        http_status_code=200 if trace_st == "success" else 502,
+                        execution_trace=_trace,
+                        input_tokens=last_usage.prompt_tokens if last_usage else None,
+                        output_tokens=last_usage.completion_tokens if last_usage else None,
+                        total_tokens=last_usage.total_tokens if last_usage else None,
+                        cost_inr=stream_cost.cost_inr if stream_cost is not None else None,
+                        usage_is_estimated=stream_cost.is_estimated if stream_cost is not None else False,
+                        time_to_first_token_ms=ttft_ms,
+                        guardrail_events=audit_events,
+                        error_code=stream_error_code,
+                        prompt_id=prompt_id,
+                        prompt_version_id=prompt_version_id,
+                        evaluation_run_id=evaluation_run_id,
                     )
 
             return _sse_events(), trace

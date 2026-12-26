@@ -758,6 +758,7 @@ class PromptService:
                 requested_strategy=strategy,
                 chaos_header=chaos_header,
                 usage_source="prompt_execute",
+                prompt_id=prompt.id,
                 prompt_version_id=version.id,
             )
             return stream_iter, trace, version
@@ -769,6 +770,7 @@ class PromptService:
             requested_strategy=strategy,
             chaos_header=chaos_header,
             usage_source="prompt_execute",
+            prompt_id=prompt.id,
             prompt_version_id=version.id,
         )
         return response, trace, version

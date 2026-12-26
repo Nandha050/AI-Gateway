@@ -23,6 +23,8 @@ from app.gateway.model_catalog import ModelCatalog
 from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.router import GatewayRouter
 from app.guardrails.guardrail_engine import GuardrailEngine
+from app.observability.trace_analytics import TraceAnalyticsService
+from app.observability.trace_publisher import TracePublisher
 from app.prompts.prompt_service import PromptService
 from app.providers.registry import ProviderRegistry
 from app.services.api_key_service import ApiKeyService
@@ -121,6 +123,14 @@ def get_evaluation_runner(request: Request) -> EvaluationRunner:
 
 def get_comparison_service(request: Request) -> ComparisonService:
     return request.app.state.comparison_service
+
+
+def get_trace_publisher(request: Request) -> TracePublisher:
+    return request.app.state.trace_publisher
+
+
+def get_trace_analytics_service(request: Request) -> TraceAnalyticsService:
+    return request.app.state.trace_analytics_service
 
 
 async def get_db_session(
