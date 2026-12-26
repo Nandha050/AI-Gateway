@@ -90,6 +90,16 @@ services:
       EVAL_DEFAULT_SPENDING_LIMIT_INR: ${EVAL_DEFAULT_SPENDING_LIMIT_INR:-500.00}
       EVAL_CACHE_ENABLED: ${EVAL_CACHE_ENABLED:-false}
       EVAL_LLM_JUDGE_MODEL: ${EVAL_LLM_JUDGE_MODEL:-}
+      TRACE_STREAM_ENABLED: ${TRACE_STREAM_ENABLED:-true}
+      TRACE_STREAM_NAME: ${TRACE_STREAM_NAME:-tomato:trace:events}
+      TRACE_DLQ_STREAM_NAME: ${TRACE_DLQ_STREAM_NAME:-tomato:trace:dlq}
+      TRACE_CONSUMER_GROUP: ${TRACE_CONSUMER_GROUP:-tomato-trace-workers}
+      TRACE_WORKER_BATCH_SIZE: ${TRACE_WORKER_BATCH_SIZE:-100}
+      TRACE_WORKER_BLOCK_MS: ${TRACE_WORKER_BLOCK_MS:-5000}
+      TRACE_WORKER_MAX_RETRIES: ${TRACE_WORKER_MAX_RETRIES:-5}
+      TRACE_WORKER_CLAIM_IDLE_MS: ${TRACE_WORKER_CLAIM_IDLE_MS:-30000}
+      TRACE_PUBLISH_TIMEOUT_MS: ${TRACE_PUBLISH_TIMEOUT_MS:-100}
+      TRACE_RETENTION_DAYS: ${TRACE_RETENTION_DAYS:-30}
       API_KEY_PEPPER: ${API_KEY_PEPPER:-}
     ports:
       - "${API_PORT:-8000}:8000"
@@ -100,6 +110,38 @@ services:
         condition: service_healthy
     command: >
       sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  trace-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tomato-ai-trace-worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-tomato_ai}
+      REDIS_URL: redis://redis:6379/0
+      TRACE_STREAM_ENABLED: ${TRACE_STREAM_ENABLED:-true}
+      TRACE_STREAM_NAME: ${TRACE_STREAM_NAME:-tomato:trace:events}
+      TRACE_DLQ_STREAM_NAME: ${TRACE_DLQ_STREAM_NAME:-tomato:trace:dlq}
+      TRACE_CONSUMER_GROUP: ${TRACE_CONSUMER_GROUP:-tomato-trace-workers}
+      TRACE_WORKER_BATCH_SIZE: ${TRACE_WORKER_BATCH_SIZE:-100}
+      TRACE_WORKER_BLOCK_MS: ${TRACE_WORKER_BLOCK_MS:-5000}
+      TRACE_WORKER_MAX_RETRIES: ${TRACE_WORKER_MAX_RETRIES:-5}
+      TRACE_WORKER_CLAIM_IDLE_MS: ${TRACE_WORKER_CLAIM_IDLE_MS:-30000}
+      TRACE_RETENTION_DAYS: ${TRACE_RETENTION_DAYS:-30}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "workers.run_trace_worker"]
 
   frontend:
     build:

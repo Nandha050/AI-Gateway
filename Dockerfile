@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY alembic.ini .
 COPY app ./app
+COPY workers ./workers
 COPY scripts ./scripts
 
 RUN chown -R app:app /app

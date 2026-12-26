@@ -1,8 +1,8 @@
 # Tomato AI Platform
 
-Enterprise-grade LLM Gateway (**Phase 5: Prompt Registry & Evaluation Engine**).
+Enterprise-grade LLM Gateway (**Phase 6: Observability & Distributed Tracing**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL (`pgvector`) and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, team-isolated semantic caching (`pgvector`), AI guardrails (PII detection/redaction, blocked-topic filtering, input/output validation, 1-attempt JSON repair, PII-free audit logs), centralized Prompt Registry (M6) with safe templating/versioning/publish/rollback, an Evaluation Engine with deterministic scorers + optional LLM judge + real gateway execution, and a standalone developer frontend (`frontend/`).
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL (`pgvector`) and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, team-isolated semantic caching (`pgvector`), AI guardrails, centralized Prompt Registry (M6), Evaluation Engine, asynchronous **Redis Streams distributed tracing** with standalone workers (`trace-worker`), metrics/latency percentiles/analytics APIs, and a standalone developer frontend (`frontend/`).
 
 ### Documentation
 
@@ -18,6 +18,9 @@ Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in
 - [Prompt Registry (M6)](docs/prompt-registry.md)
 - [Prompt Versioning, Publishing & Rollback](docs/prompt-versioning.md)
 - [Evaluation Engine](docs/evaluation-engine.md)
+- [Observability Architecture](docs/observability-architecture.md)
+- [Tracing Pipeline (Redis Streams)](docs/tracing-pipeline.md)
+- [Metrics & Analytics](docs/metrics-and-analytics.md)
 
 ## Architecture
 
@@ -187,6 +190,16 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `EVAL_DEFAULT_SPENDING_LIMIT_INR` | No | `500.00` | Default per-run INR spending cap |
 | `EVAL_CACHE_ENABLED` | No | `false` | Keep `false` to isolate evals from production cache |
 | `EVAL_LLM_JUDGE_MODEL` | No | `""` | Optional judge model for `llm_judge` scorer |
+| `TRACE_STREAM_ENABLED` | No | `true` | Toggle non-blocking Redis Streams trace publishing |
+| `TRACE_STREAM_NAME` | No | `tomato:trace:events` | Primary Redis Stream for trace events |
+| `TRACE_DLQ_STREAM_NAME` | No | `tomato:trace:dlq` | Dead-letter stream for malformed/failed events |
+| `TRACE_CONSUMER_GROUP` | No | `tomato-trace-workers` | Consumer group shared by trace workers |
+| `TRACE_WORKER_BATCH_SIZE` | No | `100` | Max trace messages read per worker batch |
+| `TRACE_WORKER_BLOCK_MS` | No | `5000` | Worker blocking read timeout (ms) |
+| `TRACE_WORKER_MAX_RETRIES` | No | `5` | Max retries before moving event to DLQ |
+| `TRACE_WORKER_CLAIM_IDLE_MS` | No | `30000` | Idle time before recovering pending messages (ms) |
+| `TRACE_PUBLISH_TIMEOUT_MS` | No | `100` | Strict gateway publish timeout (ms) |
+| `TRACE_RETENTION_DAYS` | No | `30` | Retention window for `request_traces` |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
 ## Docker Setup
@@ -320,6 +333,12 @@ curl -X POST http://localhost:8000/internal/api-keys/<API_KEY_ID>/revoke
 | `POST` | `/api/eval/runs/{id}/cancel` | Bearer (`admin`) | Safely cancel run preserving partial results |
 | `GET` | `/api/eval/runs/{id}/results` & `/report` | Bearer | Per-case results & prompt/model comparison report |
 | `POST`/`GET` | `/api/eval/compare` | Bearer | Saved cross-run comparisons with weighted scoring |
+| `GET` | `/api/observability/overview` | Bearer | Dashboard KPI overview (requests, errors, P50/P95, cost, cache) |
+| `GET` | `/api/observability/metrics/{requests\|latency\|cost\|tokens}` | Bearer | Aggregated observability metrics & percentiles |
+| `GET` | `/api/observability/{providers\|teams\|cache}` | Bearer | Provider, team, and cache analytics |
+| `GET` | `/api/observability/workers/health` | Bearer | Redis stream length, pending, lag, DLQ, worker heartbeats |
+| `POST` | `/api/observability/retention/cleanup` | Bearer (`admin`) | Batched deletion of expired `request_traces` |
+| `GET` | `/api/traces` & `/api/traces/{trace_id}` | Bearer | Searchable trace explorer & real event timeline |
 
 All errors follow an OpenAI-compatible structure:
 
