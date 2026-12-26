@@ -1208,3 +1208,91 @@ class TraceProviderAttempt(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: Refund Resolution Agent (M8) Mock Orders Database
+# ---------------------------------------------------------------------------
+
+
+class OrderStatus(StrEnum):
+    PENDING = "pending"
+    SHIPPED = "shipped"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
+
+
+class RefundStatus(StrEnum):
+    NONE = "none"
+    PROCESSING = "processing"
+    REFUNDED = "refunded"
+    REJECTED = "rejected"
+
+
+class Order(Base):
+    """Mock e-commerce order used by the Phase 7 Refund Resolution Agent."""
+
+    __tablename__ = "orders"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'shipped', 'delivered', 'cancelled')",
+            name="ck_orders_status",
+        ),
+        CheckConstraint(
+            "refund_status IN ('none', 'processing', 'refunded', 'rejected')",
+            name="ck_orders_refund_status",
+        ),
+        CheckConstraint("amount >= 0", name="ck_orders_amount_nonneg"),
+        CheckConstraint(
+            "refund_amount IS NULL OR refund_amount >= 0",
+            name="ck_orders_refund_amount_nonneg",
+        ),
+        Index("ix_orders_status_refund", "status", "refund_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=new_uuid
+    )
+    order_id: Mapped[str] = mapped_column(
+        String(32), unique=True, nullable=False, index=True
+    )
+    customer_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    customer_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    product_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="INR", server_default="INR"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=OrderStatus.PENDING.value,
+        server_default=OrderStatus.PENDING.value,
+    )
+    return_eligible: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    purchase_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    delivery_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    refund_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=RefundStatus.NONE.value,
+        server_default=RefundStatus.NONE.value,
+    )
+    refund_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=True, default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

@@ -297,6 +297,40 @@ class Settings(BaseSettings):
         alias="TRACE_RETENTION_DAYS",
     )
 
+    # Phase 7: Refund Resolution Agent (M8) & Evaluator Hooks
+    refund_agent_enabled: bool = Field(
+        default=True,
+        alias="REFUND_AGENT_ENABLED",
+    )
+    tomato_gateway_url: str = Field(
+        default="http://localhost:8000",
+        alias="TOMATO_GATEWAY_URL",
+    )
+    refund_agent_api_key: str = Field(
+        default="",
+        alias="REFUND_AGENT_API_KEY",
+    )
+    refund_agent_model: str = Field(
+        default="auto",
+        alias="REFUND_AGENT_MODEL",
+    )
+    refund_agent_max_iterations: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        alias="REFUND_AGENT_MAX_ITERATIONS",
+    )
+    refund_agent_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        le=300.0,
+        alias="REFUND_AGENT_TIMEOUT_SECONDS",
+    )
+    eval_api_enabled: bool = Field(
+        default=False,
+        alias="EVAL_API_ENABLED",
+    )
+
     # Security
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
 
@@ -331,7 +365,7 @@ class Settings(BaseSettings):
             raise ValueError(f"Unsupported LOG_LEVEL: {value}")
         return level
 
-    @field_validator("openai_base_url", "gemini_base_url", "groq_base_url")
+    @field_validator("openai_base_url", "gemini_base_url", "groq_base_url", "tomato_gateway_url")
     @classmethod
     def strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
