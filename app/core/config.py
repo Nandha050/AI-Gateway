@@ -243,6 +243,60 @@ class Settings(BaseSettings):
         alias="EVAL_LLM_JUDGE_MODEL",
     )
 
+    # Phase 6: Observability & Distributed Tracing (Redis Streams)
+    trace_stream_enabled: bool = Field(
+        default=True,
+        alias="TRACE_STREAM_ENABLED",
+    )
+    trace_stream_name: str = Field(
+        default="tomato:trace:events",
+        alias="TRACE_STREAM_NAME",
+    )
+    trace_dlq_stream_name: str = Field(
+        default="tomato:trace:dlq",
+        alias="TRACE_DLQ_STREAM_NAME",
+    )
+    trace_consumer_group: str = Field(
+        default="tomato-trace-workers",
+        alias="TRACE_CONSUMER_GROUP",
+    )
+    trace_worker_batch_size: int = Field(
+        default=100,
+        ge=1,
+        le=1000,
+        alias="TRACE_WORKER_BATCH_SIZE",
+    )
+    trace_worker_block_ms: int = Field(
+        default=5000,
+        ge=100,
+        le=60_000,
+        alias="TRACE_WORKER_BLOCK_MS",
+    )
+    trace_worker_max_retries: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        alias="TRACE_WORKER_MAX_RETRIES",
+    )
+    trace_worker_claim_idle_ms: int = Field(
+        default=30_000,
+        ge=1000,
+        le=600_000,
+        alias="TRACE_WORKER_CLAIM_IDLE_MS",
+    )
+    trace_publish_timeout_ms: int = Field(
+        default=100,
+        ge=10,
+        le=5000,
+        alias="TRACE_PUBLISH_TIMEOUT_MS",
+    )
+    trace_retention_days: int = Field(
+        default=30,
+        ge=1,
+        le=3650,
+        alias="TRACE_RETENTION_DAYS",
+    )
+
     # Security
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
 

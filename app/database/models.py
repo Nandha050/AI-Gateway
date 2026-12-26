@@ -1069,3 +1069,142 @@ class EvaluationComparison(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: Observability & Distributed Tracing
+# ---------------------------------------------------------------------------
+
+
+class RequestTrace(Base):
+    """Persistent request-level trace ingested asynchronously from Redis Streams.
+
+    Never stores raw API keys, auth tokens, original PII, or prompt contents.
+    """
+
+    __tablename__ = "request_traces"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'error', 'blocked', 'rate_limited', 'budget_exceeded', 'timeout', 'cancelled')",
+            name="ck_request_traces_status",
+        ),
+        Index("ix_request_traces_team_created", "team_id", "created_at"),
+        Index("ix_request_traces_provider_created", "actual_provider", "created_at"),
+        Index("ix_request_traces_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    trace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    api_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("api_keys.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    request_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="chat_completion", server_default="chat_completion"
+    )
+    requested_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    actual_provider: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    actual_model: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    routing_strategy: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    usage_is_estimated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    latency_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    time_to_first_token_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cache_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="BYPASS", server_default="BYPASS"
+    )
+    cache_hit: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    cache_similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fallback: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    provider_attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    guardrail_actions: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    http_status_code: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    prompt_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    evaluation_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
+
+
+class TraceProviderAttempt(Base):
+    """Per-attempt observability timeline row associated with a RequestTrace."""
+
+    __tablename__ = "trace_provider_attempts"
+    __table_args__ = (
+        UniqueConstraint("trace_row_id", "attempt_number", name="uq_trace_attempt_row_num"),
+        Index("ix_trace_provider_attempts_req", "request_id"),
+        Index("ix_trace_provider_attempts_provider", "provider", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=new_uuid)
+    trace_row_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("request_traces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    routing_strategy: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="success")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fallback_triggered: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    retry_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    chaos_triggered: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

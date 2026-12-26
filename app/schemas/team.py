@@ -48,7 +48,7 @@ class ApiKeyCreate(BaseModel):
     """Request schema to create a team API key."""
 
     name: str = Field(..., min_length=1, max_length=255)
-    role: str = Field(default="admin", pattern=r"^(admin|member|reader)$")
+    role: str = Field(default="admin", pattern=r"^(platform_admin|admin|member|reader)$")
 
     @field_validator("name")
     @classmethod
