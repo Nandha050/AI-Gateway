@@ -36,6 +36,7 @@ import type {
 } from "./types/gateway";
 import { PromptsPanel } from "./components/prompts/PromptsPanel";
 import { EvaluationsPanel } from "./components/evaluations/EvaluationsPanel";
+import { ObservabilityPanel } from "./components/observability/ObservabilityPanel";
 
 type Tab =
   | "tester"
@@ -46,7 +47,8 @@ type Tab =
   | "guardrails"
   | "audit"
   | "prompts"
-  | "evaluations";
+  | "evaluations"
+  | "observability";
 
 const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
   type: "function",
@@ -422,13 +424,14 @@ export function App() {
     { id: "audit", label: "Guardrail Audit" },
     { id: "prompts", label: "Prompts" },
     { id: "evaluations", label: "Evaluations" },
+    { id: "observability", label: "Observability" },
   ];
 
   return (
     <main style={{ maxWidth: 1020, margin: "2rem auto", fontFamily: "system-ui, sans-serif", padding: "0 1rem" }}>
       <h1>Tomato AI Gateway Tester</h1>
       <p style={{ color: "#555" }}>
-        Phase 5 tester: routing, streaming, tool calling, cost/budgets, RPM limits, semantic caching, guardrails, prompt registry, and evaluations.
+        Phase 6 tester: routing, streaming, tools, cost/budgets, RPM, cache, guardrails, prompts, evaluations, and distributed tracing.
       </p>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "1rem" }}>
@@ -742,6 +745,14 @@ export function App() {
           apiKey={apiKey}
           onError={setError}
           onNotice={setNotice}
+        />
+      )}
+
+      {tab === "observability" && (
+        <ObservabilityPanel
+          baseUrl={baseUrl}
+          apiKey={apiKey}
+          onError={setError}
         />
       )}
     </main>
