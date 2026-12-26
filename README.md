@@ -1,8 +1,8 @@
 # Tomato AI Platform
 
-Enterprise-grade LLM Gateway (**Phase 4: Semantic Cache & AI Guardrails**).
+Enterprise-grade LLM Gateway (**Phase 5: Prompt Registry & Evaluation Engine**).
 
-Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL (`pgvector`) and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, team-isolated semantic caching (`pgvector`), AI guardrails (PII detection/redaction, blocked-topic filtering, input/output validation, 1-attempt JSON repair, PII-free audit logs), and a standalone developer frontend (`frontend/`).
+Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in front of multiple LLM providers (**OpenAI**, **Google Gemini**, and optional **Groq**) with team-scoped API key authentication, async PostgreSQL (`pgvector`) and Redis foundations, structured secret-safe logging, unbuffered SSE streaming, tool/function calling, `model: "auto"` routing (`cheapest`, `fastest`, `best_quality`), retries with backoff/jitter/`Retry-After`, provider fallback, Redis-backed circuit breakers, chaos testing (`X-Tomato-Chaos`), token accounting, `Decimal` cost calculation (USD→INR), concurrency-safe team budgets with threshold alerts, distributed per-API-key RPM sliding-window rate limits, team-isolated semantic caching (`pgvector`), AI guardrails (PII detection/redaction, blocked-topic filtering, input/output validation, 1-attempt JSON repair, PII-free audit logs), centralized Prompt Registry (M6) with safe templating/versioning/publish/rollback, an Evaluation Engine with deterministic scorers + optional LLM judge + real gateway execution, and a standalone developer frontend (`frontend/`).
 
 ### Documentation
 
@@ -15,6 +15,9 @@ Tomato AI Platform provides a unified, OpenAI-compatible HTTP gateway sitting in
 - [Semantic Caching (M4)](docs/semantic-caching.md)
 - [AI Guardrails (M5)](docs/guardrails.md)
 - [Cache & Guardrail Architecture](docs/cache-architecture.md)
+- [Prompt Registry (M6)](docs/prompt-registry.md)
+- [Prompt Versioning, Publishing & Rollback](docs/prompt-versioning.md)
+- [Evaluation Engine](docs/evaluation-engine.md)
 
 ## Architecture
 
@@ -177,6 +180,13 @@ python -c "import secrets; print(secrets.token_hex(32))"
 | `EMBEDDING_DIMENSIONS` | No | `768` | Embedding vector dimensions (matches PG `vector(768)`) |
 | `GUARDRAIL_MAX_INPUT_CHARS` | No | `100000` | Maximum total input characters across messages |
 | `GUARDRAIL_FAIL_CLOSED` | No | `true` | Keep default guardrails active if team policy DB load fails |
+| `EVAL_MAX_CONCURRENCY` | No | `4` | Max concurrent cases per evaluation run |
+| `EVAL_CASE_TIMEOUT_SECONDS` | No | `60.0` | Timeout per evaluation case |
+| `EVAL_MAX_UPLOAD_BYTES` | No | `5242880` | Max JSON/JSONL dataset import size (5 MB) |
+| `EVAL_MAX_DATASET_ROWS` | No | `1000` | Max cases per evaluation dataset |
+| `EVAL_DEFAULT_SPENDING_LIMIT_INR` | No | `500.00` | Default per-run INR spending cap |
+| `EVAL_CACHE_ENABLED` | No | `false` | Keep `false` to isolate evals from production cache |
+| `EVAL_LLM_JUDGE_MODEL` | No | `""` | Optional judge model for `llm_judge` scorer |
 | `API_KEY_PEPPER` | Prod | `""` | Secret pepper mixed into SHA-256 API key hashes |
 
 ## Docker Setup
@@ -299,6 +309,17 @@ curl -X POST http://localhost:8000/internal/api-keys/<API_KEY_ID>/revoke
 | `GET` | `/api/guardrails/audit` | Bearer API Key | Paginated PII-free guardrail audit logs |
 | `GET` | `/api/guardrails/stats` | Bearer API Key | Guardrail event statistics by type and action |
 | `POST` | `/api/guardrails/test` | Bearer API Key | Preview PII redaction & topic match without calling an LLM |
+| `GET`/`POST`/`PUT`/`DELETE` | `/api/prompts` | Bearer (`admin` for delete) | Team-isolated Prompt Registry CRUD & search |
+| `POST`/`GET`/`PUT` | `/api/prompts/{id}/versions` | Bearer | Sequential immutable versioning & draft edits |
+| `POST` | `/api/prompts/{id}/versions/{vid}/publish` | Bearer (`admin`) | Promote draft to active published version |
+| `POST` | `/api/prompts/{id}/versions/{vid}/rollback` | Bearer (`admin`) | Switch active pointer without deleting history |
+| `GET` | `/api/prompts/{id}/versions/compare` | Bearer | Unified diff & metadata delta between versions |
+| `POST` | `/api/prompts/{id}/execute` | Bearer | Execute published prompt through the central gateway |
+| `GET`/`POST`/`PUT`/`DELETE` | `/api/eval/datasets` | Bearer | Versioned evaluation datasets, JSON/JSONL import & export |
+| `POST`/`GET` | `/api/eval/runs` | Bearer | Launch & monitor background evaluation runs |
+| `POST` | `/api/eval/runs/{id}/cancel` | Bearer (`admin`) | Safely cancel run preserving partial results |
+| `GET` | `/api/eval/runs/{id}/results` & `/report` | Bearer | Per-case results & prompt/model comparison report |
+| `POST`/`GET` | `/api/eval/compare` | Bearer | Saved cross-run comparisons with weighted scoring |
 
 All errors follow an OpenAI-compatible structure:
 
