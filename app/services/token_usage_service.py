@@ -70,6 +70,9 @@ class TokenUsageService:
         is_streaming: bool,
         provider_attempts: int,
         fallback_used: bool,
+        usage_source: str = "production",
+        evaluation_run_id: str | None = None,
+        prompt_version_id: uuid.UUID | None = None,
     ) -> UsageRecord:
         record = UsageRecord(
             request_id=request_id,
@@ -93,6 +96,9 @@ class TokenUsageService:
             is_streaming=is_streaming,
             provider_attempts=provider_attempts,
             fallback_used=fallback_used,
+            usage_source=usage_source,
+            evaluation_run_id=evaluation_run_id,
+            prompt_version_id=prompt_version_id,
         )
         session.add(record)
         await session.flush()

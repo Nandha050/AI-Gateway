@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from app.core.errors import GatewayError
 from app.gateway.model_catalog import ModelSpec
@@ -35,6 +36,9 @@ class ExecutionTrace:
     cache_similarity: float | None = None
     pii_redacted: bool = False
     json_repaired: bool = False
+    actual_cost_inr: Decimal | None = None
+    prompt_version_id: str | None = None
+    evaluation_run_id: str | None = None
 
     def attempted_providers(self) -> list[str]:
         return [record.provider for record in self.attempts]
@@ -55,6 +59,10 @@ class ExecutionTrace:
             headers["X-Tomato-Request-Id"] = self.request_id
         if self.cache_similarity is not None:
             headers["X-Tomato-Cache-Similarity"] = f"{self.cache_similarity:.4f}"
+        if self.prompt_version_id:
+            headers["X-Tomato-Prompt-Version-Id"] = self.prompt_version_id
+        if self.evaluation_run_id:
+            headers["X-Tomato-Eval-Run-Id"] = self.evaluation_run_id
         return headers
 
 

@@ -13,9 +13,12 @@ from app.api.routes import (
     budgets,
     cache,
     chat,
+    datasets,
+    evaluations,
     guardrails,
     health,
     pricing,
+    prompts,
     providers,
     rate_limits,
     routing,
@@ -29,12 +32,17 @@ from app.core.errors import GatewayError
 from app.core.logging import configure_logging
 from app.core.redis import RedisManager
 from app.database.connection import DatabaseManager
+from app.evaluations.comparison_service import ComparisonService
+from app.evaluations.dataset_service import DatasetService
+from app.evaluations.evaluation_runner import EvaluationRunner
+from app.evaluations.evaluation_service import EvaluationService
 from app.gateway.circuit_breaker import CircuitBreaker, InMemoryCircuitBreakerBackend
 from app.gateway.model_catalog import ModelCatalog
 from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.retry import RetryPolicy
 from app.gateway.router import GatewayRouter
 from app.guardrails.guardrail_engine import GuardrailEngine
+from app.prompts.prompt_service import PromptService
 from app.providers.base import BaseLLMProvider
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.groq_provider import GroqProvider
@@ -206,6 +214,27 @@ def create_app(
             guardrail_engine=resolved_guardrail_engine,
             guardrail_audit_service=resolved_guardrail_audit,
         )
+        resolved_prompt_service = PromptService()
+        resolved_dataset_service = DatasetService(
+            max_upload_bytes=resolved_settings.eval_max_upload_bytes,
+            max_rows=resolved_settings.eval_max_dataset_rows,
+        )
+        resolved_eval_service = EvaluationService(
+            settings=resolved_settings,
+            registry=app.state.provider_registry,
+        )
+        resolved_eval_runner = EvaluationRunner(
+            settings=resolved_settings,
+            db_manager=app.state.db_manager,
+            orchestrator=app.state.gateway_orchestrator,
+            prompt_service=resolved_prompt_service,
+            redis_manager=app.state.redis_manager,
+        )
+        app.state.prompt_service = resolved_prompt_service
+        app.state.dataset_service = resolved_dataset_service
+        app.state.evaluation_service = resolved_eval_service
+        app.state.evaluation_runner = resolved_eval_runner
+        app.state.comparison_service = ComparisonService()
 
         logger.info(
             "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s)",
@@ -221,6 +250,7 @@ def create_app(
         try:
             yield
         finally:
+            await resolved_eval_runner.shutdown()
             if owns_embedding:
                 await resolved_embedding.close()
             if owns_registry:
@@ -234,7 +264,7 @@ def create_app(
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
-        description="Enterprise-grade LLM Gateway (Phase 4: Semantic Cache & AI Guardrails).",
+        description="Enterprise-grade LLM Gateway (Phase 5: Prompt Registry & Evaluation Engine).",
         lifespan=lifespan,
     )
 
@@ -244,7 +274,13 @@ def create_app(
             allow_origins=resolved_settings.cors_origin_list,
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "X-Tomato-Strategy", "X-Tomato-Chaos"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Tomato-Strategy",
+                "X-Tomato-Chaos",
+                "X-Tomato-Actor",
+            ],
             expose_headers=[
                 "X-Tomato-Request-Id",
                 "X-Tomato-Provider",
@@ -257,6 +293,10 @@ def create_app(
                 "X-Tomato-Cache-Similarity",
                 "X-Tomato-PII-Redacted",
                 "X-Tomato-JSON-Repaired",
+                "X-Tomato-Prompt-Id",
+                "X-Tomato-Prompt-Version",
+                "X-Tomato-Prompt-Version-Id",
+                "X-Tomato-Eval-Run-Id",
                 "X-RateLimit-Limit",
                 "X-RateLimit-Remaining",
                 "X-RateLimit-Reset",
@@ -339,6 +379,9 @@ def create_app(
     app.include_router(pricing.router)
     app.include_router(cache.router)
     app.include_router(guardrails.router)
+    app.include_router(prompts.router)
+    app.include_router(datasets.router)
+    app.include_router(evaluations.router)
 
     if resolved_settings.is_development:
         app.include_router(teams.router)

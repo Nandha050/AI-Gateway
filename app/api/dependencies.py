@@ -14,11 +14,16 @@ from app.core.redis import RedisManager
 from app.core.security import extract_bearer_token
 from app.database.connection import DatabaseManager
 from app.database.models import ApiKey, Team
+from app.evaluations.comparison_service import ComparisonService
+from app.evaluations.dataset_service import DatasetService
+from app.evaluations.evaluation_runner import EvaluationRunner
+from app.evaluations.evaluation_service import EvaluationService
 from app.gateway.circuit_breaker import CircuitBreaker
 from app.gateway.model_catalog import ModelCatalog
 from app.gateway.orchestrator import GatewayOrchestrator
 from app.gateway.router import GatewayRouter
 from app.guardrails.guardrail_engine import GuardrailEngine
+from app.prompts.prompt_service import PromptService
 from app.providers.registry import ProviderRegistry
 from app.services.api_key_service import ApiKeyService
 from app.services.budget_service import BudgetService
@@ -96,6 +101,26 @@ def get_guardrail_engine(request: Request) -> GuardrailEngine:
 
 def get_guardrail_audit_service(request: Request) -> GuardrailAuditService:
     return request.app.state.guardrail_audit_service
+
+
+def get_prompt_service(request: Request) -> PromptService:
+    return request.app.state.prompt_service
+
+
+def get_dataset_service(request: Request) -> DatasetService:
+    return request.app.state.dataset_service
+
+
+def get_evaluation_service(request: Request) -> EvaluationService:
+    return request.app.state.evaluation_service
+
+
+def get_evaluation_runner(request: Request) -> EvaluationRunner:
+    return request.app.state.evaluation_runner
+
+
+def get_comparison_service(request: Request) -> ComparisonService:
+    return request.app.state.comparison_service
 
 
 async def get_db_session(

@@ -192,6 +192,9 @@ class GatewayOrchestrator:
         output_text: str,
         extra_usage: NormalizedUsage | None = None,
         extra_cost_inr: Decimal = Decimal("0"),
+        usage_source: str = "production",
+        evaluation_run_id: str | None = None,
+        prompt_version_id: uuid.UUID | None = None,
     ) -> CostBreakdown | None:
         if not self._accounting_enabled:
             return None
@@ -276,6 +279,9 @@ class GatewayOrchestrator:
                     is_streaming=is_streaming,
                     provider_attempts=sum(a.attempts for a in trace.attempts),
                     fallback_used=trace.fallback_used,
+                    usage_source=usage_source,
+                    evaluation_run_id=evaluation_run_id,
+                    prompt_version_id=prompt_version_id,
                 )
                 for idx, attempt in enumerate(trace.attempts, start=1):
                     attempt_usage = usage if attempt.succeeded else None
@@ -294,7 +300,7 @@ class GatewayOrchestrator:
                         cost_inr=attempt_cost,
                     )
                 await session.commit()
-                return cost
+                return final_cost
         except Exception:
             logger.exception(
                 "Failed to finalize cost accounting",
@@ -310,6 +316,10 @@ class GatewayOrchestrator:
         api_key_id: uuid.UUID | None = None,
         requested_strategy: str | None = None,
         chaos_header: str | None = None,
+        bypass_cache: bool = False,
+        usage_source: str = "production",
+        evaluation_run_id: str | None = None,
+        prompt_version_id: uuid.UUID | None = None,
     ) -> tuple[ChatCompletionResponse, ExecutionTrace]:
         request_id = _new_request_id()
         policy = await self._load_guardrail_policy(team.id)
@@ -338,7 +348,7 @@ class GatewayOrchestrator:
 
         # 2. Semantic cache lookup (ALWAYS after input guardrails; NEVER bypasses protections!).
         lookup_outcome = CacheLookupOutcome(status="bypass")
-        if self._semantic_cache is not None and self._db_manager is not None:
+        if not bypass_cache and self._semantic_cache is not None and self._db_manager is not None:
             async with self._db_manager.session_factory() as session:
                 lookup_outcome = await self._semantic_cache.lookup(
                     session,
@@ -361,6 +371,9 @@ class GatewayOrchestrator:
                 cache_status="HIT",
                 cache_similarity=match.similarity,
                 pii_redacted=pii_redacted,
+                actual_cost_inr=Decimal("0"),
+                prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
+                evaluation_run_id=evaluation_run_id,
             )
             await self._record_audit_events(
                 team_id=team.id, request_id=request_id, events=audit_events
@@ -377,6 +390,9 @@ class GatewayOrchestrator:
                 is_streaming=False,
                 actual_usage=None,
                 output_text="",
+                usage_source=usage_source,
+                evaluation_run_id=evaluation_run_id,
+                prompt_version_id=prompt_version_id,
             )
             return cached_resp, trace
 
@@ -393,6 +409,8 @@ class GatewayOrchestrator:
             request_id=request_id,
             cache_status=lookup_outcome.status.upper(),
             pii_redacted=pii_redacted,
+            prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
+            evaluation_run_id=evaluation_run_id,
         )
 
         primary_spec = plan.candidates[0]
@@ -696,7 +714,12 @@ class GatewayOrchestrator:
                 output_text=output_text,
                 extra_usage=extra_usage,
                 extra_cost_inr=extra_cost_inr,
+                usage_source=usage_source,
+                evaluation_run_id=evaluation_run_id,
+                prompt_version_id=prompt_version_id,
             )
+            if primary_cost is not None:
+                trace.actual_cost_inr = primary_cost.cost_inr
 
             if not output_valid:
                 # Never cache invalid/unrepaired output!
@@ -783,6 +806,9 @@ class GatewayOrchestrator:
         api_key_id: uuid.UUID | None = None,
         requested_strategy: str | None = None,
         chaos_header: str | None = None,
+        usage_source: str = "production",
+        evaluation_run_id: str | None = None,
+        prompt_version_id: uuid.UUID | None = None,
     ) -> tuple[AsyncIterator[str], ExecutionTrace]:
         """Open a streaming response with guardrails, pre-first-chunk fallback, and full accounting."""
         request_id = _new_request_id()
@@ -823,6 +849,8 @@ class GatewayOrchestrator:
             request_id=request_id,
             cache_status="BYPASS",
             pii_redacted=pii_redacted,
+            prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
+            evaluation_run_id=evaluation_run_id,
         )
 
         primary_spec = plan.candidates[0]
@@ -1012,6 +1040,9 @@ class GatewayOrchestrator:
                         is_streaming=True,
                         actual_usage=last_usage,
                         output_text="".join(output_parts),
+                        usage_source=usage_source,
+                        evaluation_run_id=evaluation_run_id,
+                        prompt_version_id=prompt_version_id,
                     )
 
             return _sse_events(), trace
