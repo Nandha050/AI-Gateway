@@ -37,6 +37,7 @@ import type {
 import { PromptsPanel } from "./components/prompts/PromptsPanel";
 import { EvaluationsPanel } from "./components/evaluations/EvaluationsPanel";
 import { ObservabilityPanel } from "./components/observability/ObservabilityPanel";
+import { RefundAgentPanel } from "./components/refund/RefundAgentPanel";
 
 type Tab =
   | "tester"
@@ -48,7 +49,8 @@ type Tab =
   | "audit"
   | "prompts"
   | "evaluations"
-  | "observability";
+  | "observability"
+  | "refund-agent";
 
 const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
   type: "function",
@@ -425,13 +427,14 @@ export function App() {
     { id: "prompts", label: "Prompts" },
     { id: "evaluations", label: "Evaluations" },
     { id: "observability", label: "Observability" },
+    { id: "refund-agent", label: "Refund Agent" },
   ];
 
   return (
     <main style={{ maxWidth: 1020, margin: "2rem auto", fontFamily: "system-ui, sans-serif", padding: "0 1rem" }}>
       <h1>Tomato AI Gateway Tester</h1>
       <p style={{ color: "#555" }}>
-        Phase 6 tester: routing, streaming, tools, cost/budgets, RPM, cache, guardrails, prompts, evaluations, and distributed tracing.
+        Phase 7 tester: routing, streaming, tools, cost/budgets, RPM, cache, guardrails, prompts, evaluations, tracing, and Refund Resolution Agent.
       </p>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "1rem" }}>
@@ -753,6 +756,15 @@ export function App() {
           baseUrl={baseUrl}
           apiKey={apiKey}
           onError={setError}
+        />
+      )}
+
+      {tab === "refund-agent" && (
+        <RefundAgentPanel
+          baseUrl={baseUrl}
+          apiKey={apiKey}
+          onError={setError}
+          onNotice={setNotice}
         />
       )}
     </main>
