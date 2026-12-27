@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   clearTeamCache,
   deleteCacheEntry,
@@ -7,20 +7,16 @@ import {
   fetchCacheStats,
   fetchGuardrailAudit,
   fetchGuardrailPolicy,
-  fetchRateLimits,
-  fetchTeamBudget,
   fetchUsageHistory,
   fetchUsageSummary,
   saveGuardrailPolicy,
-  saveTeamBudget,
   sendChatCompletion,
   streamChatCompletion,
   testGuardrailText,
   updateCacheConfig,
-  updateKeyRateLimit,
 } from "./services/gatewayApi";
+import type { CreatedApiKeyRecord, TeamRecord } from "./services/controlPlaneApi";
 import type {
-  ApiKeyRateLimitListResponse,
   CacheConfig,
   CacheEntriesResponse,
   CacheStats,
@@ -29,7 +25,6 @@ import type {
   GuardrailTestResponse,
   RoutingHeaders,
   RoutingStrategy,
-  TeamBudget,
   ToolDefinition,
   UsageHistoryResponse,
   UsageSummary,
@@ -38,19 +33,129 @@ import { PromptsPanel } from "./components/prompts/PromptsPanel";
 import { EvaluationsPanel } from "./components/evaluations/EvaluationsPanel";
 import { ObservabilityPanel } from "./components/observability/ObservabilityPanel";
 import { RefundAgentPanel } from "./components/refund/RefundAgentPanel";
+import { DashboardPage } from "./components/admin/DashboardPage";
+import { TeamsPage } from "./components/admin/TeamsPage";
+import { ApiKeysPage } from "./components/admin/ApiKeysPage";
+import { BudgetsPage } from "./components/admin/BudgetsPage";
+import { RateLimitsPage } from "./components/admin/RateLimitsPage";
+import { RoutingPoliciesPage } from "./components/admin/RoutingPoliciesPage";
+import { DeveloperIntegrationPage } from "./components/admin/DeveloperIntegrationPage";
+import { Badge, KpiCard, formatDate, formatInr } from "./components/ui/Primitives";
 
-type Tab =
-  | "tester"
-  | "usage"
+type RouteId =
+  | "dashboard"
+  | "teams"
+  | "api-keys"
   | "budgets"
   | "rate-limits"
+  | "routing-policies"
+  | "tester"
   | "cache"
   | "guardrails"
   | "audit"
   | "prompts"
   | "evaluations"
+  | "usage"
   | "observability"
-  | "refund-agent";
+  | "refund-agent"
+  | "developer";
+
+interface NavItem {
+  id: RouteId;
+  label: string;
+  section: string;
+}
+
+const NAV_GROUPS: Array<{ section: string; items: Array<{ id: RouteId; label: string }> }> = [
+  {
+    section: "Overview",
+    items: [{ id: "dashboard", label: "Dashboard" }],
+  },
+  {
+    section: "Platform Management",
+    items: [
+      { id: "teams", label: "Teams" },
+      { id: "api-keys", label: "API Keys" },
+      { id: "budgets", label: "Budgets" },
+      { id: "rate-limits", label: "Rate Limits" },
+      { id: "routing-policies", label: "Routing Policies" },
+    ],
+  },
+  {
+    section: "Gateway & AI",
+    items: [
+      { id: "tester", label: "Gateway Tester" },
+      { id: "cache", label: "Semantic Cache" },
+      { id: "guardrails", label: "Guardrails" },
+      { id: "audit", label: "Guardrail Audit" },
+      { id: "prompts", label: "Prompts" },
+      { id: "evaluations", label: "Evaluations" },
+    ],
+  },
+  {
+    section: "Monitoring",
+    items: [
+      { id: "usage", label: "Cost & Usage" },
+      { id: "observability", label: "Observability" },
+    ],
+  },
+  {
+    section: "Reference Application",
+    items: [{ id: "refund-agent", label: "Refund Agent" }],
+  },
+  {
+    section: "Documentation",
+    items: [{ id: "developer", label: "Developer Integration" }],
+  },
+];
+
+const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((group) =>
+  group.items.map((item) => ({ ...item, section: group.section }))
+);
+
+const VALID_ROUTES = new Set<RouteId>(ALL_NAV_ITEMS.map((item) => item.id));
+
+function parseRouteFromHash(): RouteId {
+  const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase() as RouteId;
+  return VALID_ROUTES.has(raw) ? raw : "dashboard";
+}
+
+function NavIcon({ id }: { id: RouteId }) {
+  const paths: Record<RouteId, string> = {
+    dashboard: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z",
+    teams: "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
+    "api-keys": "M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z",
+    budgets: "M11.8 10.9c-2.27-.59-3-1.2-3-2.15 0-1.09 1.01-1.85 2.7-1.85 1.78 0 2.44.85 2.5 2.1h2.21c-.07-1.72-1.12-3.3-3.21-3.81V3h-3v2.16c-1.94.42-3.5 1.68-3.5 3.61 0 2.31 1.91 3.46 4.7 4.13 2.5.6 3 1.48 3 2.41 0 .69-.49 1.79-2.7 1.79-2.06 0-2.87-.92-2.98-2.1h-2.2c.12 2.19 1.76 3.42 3.68 3.83V21h3v-2.15c1.95-.37 3.5-1.5 3.5-3.55 0-2.84-2.43-3.81-4.7-4.4z",
+    "rate-limits": "M13 2.05v3.03c3.39.49 6 3.39 6 6.92 0 .9-.18 1.75-.48 2.54l2.6 1.53c.56-1.24.88-2.62.88-4.07 0-5.18-3.95-9.45-9-9.95zM12 19c-3.87 0-7-3.13-7-7 0-3.53 2.61-6.43 6-6.92V2.05c-5.06.5-9 4.76-9 9.95 0 5.52 4.47 10 9.99 10 3.31 0 6.24-1.61 8.06-4.09l-2.6-1.53A6.96 6.96 0 0 1 12 19z",
+    "routing-policies": "M17 3l-4 4h3v4c0 1.1-.9 2-2 2h-4V7h3L9 3 5 7h3v6H6v2h2v6h2v-6h4c2.21 0 4-1.79 4-4V7h3l-4-4z",
+    tester: "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 13l-4-4 4-4 1.4 1.4L10.8 13l2.6 2.6L12 17zm4 0l-1.4-1.4 2.6-2.6-2.6-2.6L16 9l4 4-4 4z",
+    cache: "M12 2L2 7l10 5 10-5-10-5zm0 7L2 14l10 5 10-5-10-5zm0 6l-10-5v2l10 5 10-5v-2l-10 5z",
+    guardrails: "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z",
+    audit: "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z",
+    prompts: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
+    evaluations: "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
+    usage: "M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z",
+    observability: "M3 12h4l3-9 4 18 3-9h4",
+    "refund-agent": "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z",
+    developer: "M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z",
+  };
+  return (
+    <svg className="nav-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      {id === "observability" ? (
+        <path
+          d={paths[id]}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <path d={paths[id]} />
+      )}
+    </svg>
+  );
+}
 
 const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
   type: "function",
@@ -67,9 +172,22 @@ const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
 
 export function App() {
   const [baseUrl, setBaseUrl] = useState("http://localhost:8000");
+  // Security: API keys are kept strictly in React memory, never in localStorage/URLs.
   const [apiKey, setApiKey] = useState("");
-  const [tab, setTab] = useState<Tab>("tester");
+  const [route, setRoute] = useState<RouteId>(() => parseRouteFromHash());
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    window.localStorage.getItem("tomato_theme") === "dark" ? "dark" : "light"
+  );
 
+  // In-memory registry of teams & masked key metadata returned from real API calls this session
+  const [sessionTeams, setSessionTeams] = useState<TeamRecord[]>([]);
+  const [sessionCreatedKeys, setSessionCreatedKeys] = useState<CreatedApiKeyRecord[]>([]);
+
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Gateway Tester state
   const [model, setModel] = useState("auto");
   const [strategy, setStrategy] = useState<RoutingStrategy>("cheapest");
   const [prompt, setPrompt] = useState("Explain artificial intelligence in two sentences.");
@@ -80,23 +198,13 @@ export function App() {
   const [responseText, setResponseText] = useState("");
   const [toolCalls, setToolCalls] = useState<unknown[] | null>(null);
   const [routing, setRouting] = useState<RoutingHeaders | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
+  // Cost & Usage state
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [history, setHistory] = useState<UsageHistoryResponse | null>(null);
   const [page, setPage] = useState(1);
 
-  const [budget, setBudget] = useState<TeamBudget | null>(null);
-  const [budgetAmount, setBudgetAmount] = useState("10000");
-  const [budgetPeriod, setBudgetPeriod] = useState<"daily" | "monthly" | "custom">("monthly");
-  const [hardLimit, setHardLimit] = useState(true);
-  const [thresholds, setThresholds] = useState("50,80,90,100");
-
-  const [rateLimits, setRateLimits] = useState<ApiKeyRateLimitListResponse | null>(null);
-  const [rpmDrafts, setRpmDrafts] = useState<Record<string, string>>({});
-
-  // Phase 4: Cache
+  // Semantic Cache state
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheConfig, setCacheConfig] = useState<CacheConfig | null>(null);
   const [cacheEntries, setCacheEntries] = useState<CacheEntriesResponse | null>(null);
@@ -104,7 +212,7 @@ export function App() {
   const [cacheThreshold, setCacheThreshold] = useState("0.92");
   const [cacheTtl, setCacheTtl] = useState("3600");
 
-  // Phase 4: Guardrails & Audit
+  // Guardrails & Audit state
   const [policy, setPolicy] = useState<GuardrailPolicy | null>(null);
   const [topicsText, setTopicsText] = useState("");
   const [sampleText, setSampleText] = useState(
@@ -113,6 +221,46 @@ export function App() {
   const [testResult, setTestResult] = useState<GuardrailTestResponse | null>(null);
   const [audit, setAudit] = useState<GuardrailAuditResponse | null>(null);
   const [auditPage, setAuditPage] = useState(1);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    window.localStorage.setItem("tomato_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    function onHashChange() {
+      setRoute(parseRouteFromHash());
+    }
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const navigate = useCallback((target: string) => {
+    const next = (VALID_ROUTES.has(target as RouteId) ? target : "dashboard") as RouteId;
+    window.location.hash = `#/${next}`;
+    setRoute(next);
+    setSidebarOpen(false);
+    setError(null);
+    setNotice(null);
+  }, []);
+
+  const handleTeamUpsert = useCallback((team: TeamRecord) => {
+    setSessionTeams((prev) => {
+      const idx = prev.findIndex((t) => t.id === team.id);
+      if (idx === -1) return [team, ...prev];
+      const next = [...prev];
+      next[idx] = team;
+      return next;
+    });
+  }, []);
+
+  const handleKeyCreated = useCallback((key: CreatedApiKeyRecord) => {
+    // Strip plaintext api_key before storing in shared session list!
+    setSessionCreatedKeys((prev) => [
+      { ...key, api_key: "" },
+      ...prev.filter((item) => item.id !== key.id),
+    ]);
+  }, []);
 
   function requireKey(): boolean {
     if (!apiKey.trim()) {
@@ -167,117 +315,30 @@ export function App() {
     }
   }
 
-  async function loadUsage(targetPage = 1) {
-    if (!requireKey()) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const [sum, hist] = await Promise.all([
-        fetchUsageSummary(baseUrl, apiKey),
-        fetchUsageHistory(baseUrl, apiKey, targetPage, 10),
-      ]);
-      setSummary(sum);
-      setHistory(hist);
-      setPage(targetPage);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load usage.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadBudget() {
-    if (!requireKey()) return;
-    setError(null);
-    setNotice(null);
-    setLoading(true);
-    try {
-      const data = await fetchTeamBudget(baseUrl, apiKey);
-      setBudget(data);
-      setBudgetAmount(data.budget_amount);
-      setBudgetPeriod(data.budget_period);
-      setHardLimit(data.hard_limit_enabled);
-      setThresholds(data.alert_thresholds.join(","));
-    } catch (err) {
-      setBudget(null);
-      const msg = err instanceof Error ? err.message : "Failed to load budget.";
-      if (!msg.toLowerCase().includes("no active budget")) setError(msg);
-      else setNotice("No budget configured yet — save below to create one.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleSaveBudget(event: React.FormEvent) {
-    event.preventDefault();
-    if (!requireKey()) return;
-    setError(null);
-    setNotice(null);
-    setLoading(true);
-    try {
-      const parsed = thresholds
-        .split(",")
-        .map((s) => Number(s.trim()))
-        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 100);
-      const saved = await saveTeamBudget(baseUrl, apiKey, {
-        budget_amount: Number(budgetAmount),
-        currency: "INR",
-        budget_period: budgetPeriod,
-        alert_thresholds: parsed.length ? parsed : [50, 80, 90, 100],
-        hard_limit_enabled: hardLimit,
-      });
-      setBudget(saved);
-      setNotice("Budget saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save budget.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadRateLimits() {
-    if (!requireKey()) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const data = await fetchRateLimits(baseUrl, apiKey);
-      setRateLimits(data);
-      const drafts: Record<string, string> = {};
-      for (const k of data.keys) {
-        drafts[k.key_id] = k.rpm_limit_override != null ? String(k.rpm_limit_override) : "";
+  const loadUsage = useCallback(
+    async (targetPage = 1) => {
+      if (!apiKey.trim()) return;
+      setError(null);
+      setLoading(true);
+      try {
+        const [sum, hist] = await Promise.all([
+          fetchUsageSummary(baseUrl, apiKey),
+          fetchUsageHistory(baseUrl, apiKey, targetPage, 10),
+        ]);
+        setSummary(sum);
+        setHistory(hist);
+        setPage(targetPage);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load usage.");
+      } finally {
+        setLoading(false);
       }
-      setRpmDrafts(drafts);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load rate limits.");
-    } finally {
-      setLoading(false);
-    }
-  }
+    },
+    [baseUrl, apiKey]
+  );
 
-  async function handleSaveRpm(keyId: string) {
-    if (!requireKey()) return;
-    setError(null);
-    setNotice(null);
-    const raw = (rpmDrafts[keyId] ?? "").trim();
-    const limit = raw === "" ? null : Number(raw);
-    if (limit !== null && (!Number.isInteger(limit) || limit < 1)) {
-      setError("RPM limit must be a positive integer (or blank for default).");
-      return;
-    }
-    setLoading(true);
-    try {
-      await updateKeyRateLimit(baseUrl, apiKey, keyId, limit);
-      setNotice("RPM limit updated.");
-      await loadRateLimits();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update RPM.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadCache() {
-    if (!requireKey()) return;
+  const loadCache = useCallback(async () => {
+    if (!apiKey.trim()) return;
     setError(null);
     setLoading(true);
     try {
@@ -297,7 +358,48 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [baseUrl, apiKey]);
+
+  const loadGuardrails = useCallback(async () => {
+    if (!apiKey.trim()) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const data = await fetchGuardrailPolicy(baseUrl, apiKey);
+      setPolicy(data);
+      setTopicsText(data.blocked_topics.join("\n"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load guardrail policy.");
+    } finally {
+      setLoading(false);
+    }
+  }, [baseUrl, apiKey]);
+
+  const loadAudit = useCallback(
+    async (targetPage = 1) => {
+      if (!apiKey.trim()) return;
+      setError(null);
+      setLoading(true);
+      try {
+        const data = await fetchGuardrailAudit(baseUrl, apiKey, targetPage, 10);
+        setAudit(data);
+        setAuditPage(targetPage);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load guardrail audit logs.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [baseUrl, apiKey]
+  );
+
+  useEffect(() => {
+    if (!apiKey.trim()) return;
+    if (route === "usage") void loadUsage(1);
+    if (route === "cache") void loadCache();
+    if (route === "guardrails") void loadGuardrails();
+    if (route === "audit") void loadAudit(1);
+  }, [route, apiKey, loadUsage, loadCache, loadGuardrails, loadAudit]);
 
   async function handleSaveCacheConfig(event: React.FormEvent) {
     event.preventDefault();
@@ -346,21 +448,6 @@ export function App() {
     }
   }
 
-  async function loadGuardrails() {
-    if (!requireKey()) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const data = await fetchGuardrailPolicy(baseUrl, apiKey);
-      setPolicy(data);
-      setTopicsText(data.blocked_topics.join("\n"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load guardrail policy.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function handleSavePolicy(event: React.FormEvent) {
     event.preventDefault();
     if (!requireKey() || !policy) return;
@@ -401,373 +488,483 @@ export function App() {
     }
   }
 
-  async function loadAudit(targetPage = 1) {
-    if (!requireKey()) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const data = await fetchGuardrailAudit(baseUrl, apiKey, targetPage, 10);
-      setAudit(data);
-      setAuditPage(targetPage);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load guardrail audit logs.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  const tabs: Array<{ id: Tab; label: string }> = [
-    { id: "tester", label: "Gateway Tester" },
-    { id: "usage", label: "Cost & Usage" },
-    { id: "budgets", label: "Budgets" },
-    { id: "rate-limits", label: "Rate Limits" },
-    { id: "cache", label: "Semantic Cache" },
-    { id: "guardrails", label: "Guardrails" },
-    { id: "audit", label: "Guardrail Audit" },
-    { id: "prompts", label: "Prompts" },
-    { id: "evaluations", label: "Evaluations" },
-    { id: "observability", label: "Observability" },
-    { id: "refund-agent", label: "Refund Agent" },
-  ];
+  const activeNav = ALL_NAV_ITEMS.find((item) => item.id === route) ?? ALL_NAV_ITEMS[0];
 
   return (
-    <main style={{ maxWidth: 1020, margin: "2rem auto", fontFamily: "system-ui, sans-serif", padding: "0 1rem" }}>
-      <h1>Tomato AI Gateway Tester</h1>
-      <p style={{ color: "#555" }}>
-        Phase 7 tester: routing, streaming, tools, cost/budgets, RPM, cache, guardrails, prompts, evaluations, tracing, and Refund Resolution Agent.
-      </p>
+    <div className="app-shell">
+      <div
+        className={`sidebar-backdrop ${sidebarOpen ? "open" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", marginBottom: "1rem" }}>
-        <label>
-          Gateway Base URL
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} style={{ width: "100%" }} />
-        </label>
-        <label>
-          Team API Key (<code>tai_...</code>)
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="tai_..."
-            style={{ width: "100%" }}
-          />
-        </label>
-      </div>
-
-      <nav style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "1rem", borderBottom: "1px solid #ddd", paddingBottom: "0.5rem" }}>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setTab(t.id);
-              setError(null);
-              setNotice(null);
-              if (!apiKey.trim()) return;
-              if (t.id === "usage") void loadUsage(1);
-              if (t.id === "budgets") void loadBudget();
-              if (t.id === "rate-limits") void loadRateLimits();
-              if (t.id === "cache") void loadCache();
-              if (t.id === "guardrails") void loadGuardrails();
-              if (t.id === "audit") void loadAudit(1);
-            }}
-            style={{ padding: "0.4rem 0.8rem", fontWeight: tab === t.id ? 700 : 400, cursor: "pointer" }}
-          >
-            {t.label}
-          </button>
-        ))}
-      </nav>
-
-      {error && (
-        <section style={{ marginBottom: "1rem", padding: "0.75rem", background: "#fee2e2", color: "#991b1b" }}>
-          <strong>Error:</strong> {error}
-        </section>
-      )}
-      {notice && (
-        <section style={{ marginBottom: "1rem", padding: "0.75rem", background: "#ecfdf5", color: "#065f46" }}>
-          {notice}
-        </section>
-      )}
-
-      {tab === "tester" && (
-        <>
-          <form onSubmit={handleSend} style={{ display: "grid", gap: "0.75rem" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
-              <label>
-                Model
-                <select value={model} onChange={(e) => setModel(e.target.value)} style={{ width: "100%" }}>
-                  <option value="auto">auto</option>
-                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                  <option value="gpt-4o-mini">gpt-4o-mini</option>
-                  <option value="gpt-4o">gpt-4o</option>
-                </select>
-              </label>
-              <label>
-                Routing Strategy
-                <select value={strategy} onChange={(e) => setStrategy(e.target.value as RoutingStrategy)} style={{ width: "100%" }}>
-                  <option value="cheapest">cheapest</option>
-                  <option value="fastest">fastest</option>
-                  <option value="best_quality">best_quality</option>
-                </select>
-              </label>
-            </div>
-            <label>
-              Optional <code>X-Tomato-Chaos</code> header
-              <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" style={{ width: "100%" }} />
-            </label>
-            <div style={{ display: "flex", gap: "1.5rem" }}>
-              <label><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream (SSE)</label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={useTools}
-                  onChange={(e) => {
-                    setUseTools(e.target.checked);
-                    if (e.target.checked) setPrompt("What is 25 multiplied by 4?");
-                  }}
-                /> Include sample <code>multiply</code> tool
-              </label>
-            </div>
-            <label>
-              Message
-              <textarea rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ width: "100%" }} />
-            </label>
-            <button type="submit" disabled={loading} style={{ padding: "0.6rem 1.2rem", cursor: "pointer" }}>
-              {loading ? "Sending..." : "Send Request"}
-            </button>
-          </form>
-
-          {routing && (
-            <section style={{ marginTop: "1rem", padding: "0.75rem", background: "#f3f4f6" }}>
-              <strong>Routing Metadata</strong>
-              <div>Provider: {routing.provider ?? "n/a"} | Model: {routing.model ?? "n/a"}</div>
-              <div>
-                Strategy: {routing.strategy ?? "n/a"} | Attempts: {routing.attempts ?? "n/a"} | Fallback: {routing.fallbackUsed ? "yes" : "no"} | Chaos: {routing.chaosTriggered ? "yes" : "no"}
-              </div>
-            </section>
-          )}
-          {responseText && (
-            <section style={{ marginTop: "1rem", padding: "0.75rem", border: "1px solid #ddd" }}>
-              <strong>Response</strong>
-              <pre style={{ whiteSpace: "pre-wrap", marginBottom: 0 }}>{responseText}</pre>
-            </section>
-          )}
-          {toolCalls && (
-            <section style={{ marginTop: "1rem", padding: "0.75rem", border: "1px solid #ddd" }}>
-              <strong>Tool Calls (returned to client — not executed on server)</strong>
-              <pre style={{ whiteSpace: "pre-wrap", marginBottom: 0 }}>{JSON.stringify(toolCalls, null, 2)}</pre>
-            </section>
-          )}
-        </>
-      )}
-
-      {tab === "usage" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <button type="button" onClick={() => void loadUsage(page)} disabled={loading}>Refresh Usage</button>
-          {summary && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Total Tokens</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{summary.total_tokens}</div><small>In: {summary.total_input_tokens} / Out: {summary.total_output_tokens}</small></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Total Spend (INR)</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>₹{summary.total_spent_inr}</div><small>Reserved: ₹{summary.reserved_inr}</small></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Budget</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{summary.budget_amount != null ? `₹${summary.budget_amount}` : "None"}</div><small>Remaining: {summary.remaining_budget_inr != null ? `₹${summary.remaining_budget_inr}` : "n/a"}</small></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Consumed</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{summary.budget_consumption_percent != null ? `${summary.budget_consumption_percent}%` : "n/a"}</div><small>Requests: {summary.total_requests}</small></div>
-            </div>
-          )}
-          {history && history.items.length === 0 && <p>No usage records yet.</p>}
-          {history && history.items.length > 0 && (
-            <>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
-                <thead><tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}><th>Date</th><th>Provider</th><th>Model</th><th>In</th><th>Out</th><th>Total</th><th>Cost (INR)</th><th>Status</th></tr></thead>
-                <tbody>
-                  {history.items.map((item) => (
-                    <tr key={item.id} style={{ borderBottom: "1px solid #eee" }}>
-                      <td>{new Date(item.created_at).toLocaleString()}</td><td>{item.provider}</td><td>{item.model}</td><td>{item.input_tokens}</td><td>{item.output_tokens}</td><td>{item.total_tokens}{item.usage_is_estimated ? "*" : ""}</td><td>₹{item.cost_inr}</td><td>{item.request_status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-                <button type="button" disabled={page <= 1} onClick={() => void loadUsage(page - 1)}>Prev</button>
-                <span>Page {history.page} of {history.total_pages}</span>
-                <button type="button" disabled={page >= history.total_pages} onClick={() => void loadUsage(page + 1)}>Next</button>
-              </div>
-            </>
-          )}
-        </section>
-      )}
-
-      {tab === "budgets" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <button type="button" onClick={() => void loadBudget()} disabled={loading}>Refresh Budget</button>
-          <form onSubmit={handleSaveBudget} style={{ display: "grid", gap: "0.75rem", maxWidth: 460 }}>
-            <label>Budget Amount (INR)<input type="number" step="0.01" min="0" value={budgetAmount} onChange={(e) => setBudgetAmount(e.target.value)} style={{ width: "100%" }} /></label>
-            <label>Budget Period<select value={budgetPeriod} onChange={(e) => setBudgetPeriod(e.target.value as "daily" | "monthly" | "custom")} style={{ width: "100%" }}><option value="monthly">monthly</option><option value="daily">daily</option></select></label>
-            <label>Alert Thresholds (%)<input value={thresholds} onChange={(e) => setThresholds(e.target.value)} style={{ width: "100%" }} /></label>
-            <label><input type="checkbox" checked={hardLimit} onChange={(e) => setHardLimit(e.target.checked)} /> Enable hard budget enforcement (HTTP 429)</label>
-            <button type="submit" disabled={loading}>Save Budget</button>
-          </form>
-          {budget && (
-            <div style={{ padding: "0.75rem", background: "#f3f4f6" }}>
-              <div><strong>Active:</strong> ₹{budget.budget_amount} ({budget.budget_period}) | Spent: ₹{budget.spent_amount} | Reserved: ₹{budget.reserved_amount} | Remaining: ₹{budget.remaining_amount} ({budget.consumption_percent}%)</div>
-              {budget.alerts.length > 0 && <div style={{ marginTop: "0.4rem" }}><strong>Alerts:</strong> {budget.alerts.map((a) => `${a.threshold_percent}% (${a.consumed_percent}%)`).join(", ")}</div>}
-            </div>
-          )}
-        </section>
-      )}
-
-      {tab === "rate-limits" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <button type="button" onClick={() => void loadRateLimits()} disabled={loading}>Refresh Rate Limits</button>
-          {rateLimits && (
-            <>
-              <p>Default RPM limit: {rateLimits.default_rpm_limit}</p>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
-                <thead><tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}><th>Name</th><th>Prefix</th><th>Status</th><th>Used / Limit</th><th>Override</th><th>Action</th></tr></thead>
-                <tbody>
-                  {rateLimits.keys.map((k) => (
-                    <tr key={k.key_id} style={{ borderBottom: "1px solid #eee" }}>
-                      <td>{k.name}</td><td><code>{k.key_prefix}...</code></td><td>{k.status}</td><td>{k.current_window_requests} / {k.effective_rpm_limit}</td>
-                      <td><input type="number" min="1" placeholder="default" value={rpmDrafts[k.key_id] ?? ""} onChange={(e) => setRpmDrafts((prev) => ({ ...prev, [k.key_id]: e.target.value }))} style={{ width: 100 }} /></td>
-                      <td><button type="button" onClick={() => void handleSaveRpm(k.key_id)}>Save</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-        </section>
-      )}
-
-      {tab === "cache" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button type="button" onClick={() => void loadCache()} disabled={loading}>Refresh Cache</button>
-            <button type="button" onClick={() => void handleClearCache()} disabled={loading}>Invalidate Team Cache</button>
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+        <div className="sidebar-brand">
+          <span className="brand-mark" aria-hidden="true">T</span>
+          <div>
+            <div className="brand-title">Tomato AI</div>
+            <div className="brand-sub">Admin Control Plane</div>
           </div>
-          {cacheStats && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "0.75rem" }}>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Lookups / Hits</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{cacheStats.total_lookups} / {cacheStats.cache_hits}</div><small>Misses: {cacheStats.cache_misses}</small></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Hit Rate</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{cacheStats.hit_rate_percent}%</div></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Est. Cost Avoided</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>₹{cacheStats.estimated_cost_avoided_inr}</div></div>
-              <div style={{ padding: "0.75rem", background: "#f3f4f6" }}><small>Active Entries</small><div style={{ fontSize: "1.2rem", fontWeight: 700 }}>{cacheStats.active_entries}</div><small>Expired: {cacheStats.expired_entries}</small></div>
+        </div>
+        <nav className="sidebar-nav" aria-label="Primary navigation">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.section}>
+              <div className="nav-group-label">{group.section}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav-item ${route === item.id ? "active" : ""}`}
+                  onClick={() => navigate(item.id)}
+                  aria-current={route === item.id ? "page" : undefined}
+                >
+                  <NavIcon id={item.id} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label="Open menu"
+              onClick={() => setSidebarOpen(true)}
+            >
+              ☰
+            </button>
+            <div className="breadcrumb">
+              <span>{activeNav.section}</span>
+              <span>/</span>
+              <strong>{activeNav.label}</strong>
+            </div>
+          </div>
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+              aria-label="Toggle theme"
+            >
+              {theme === "light" ? "Dark Mode" : "Light Mode"}
+            </button>
+          </div>
+        </header>
+
+        <div className="connection-bar">
+          <div className="connection-field" style={{ maxWidth: 300 }}>
+            <label htmlFor="gw-url">Gateway Base URL</label>
+            <input
+              id="gw-url"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="http://localhost:8000"
+            />
+          </div>
+          <div className="connection-field">
+            <label htmlFor="team-key">Team API Key (in-memory only, never saved to localStorage)</label>
+            <input
+              id="team-key"
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder="tai_..."
+              autoComplete="off"
+            />
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, height: 34 }}>
+            <Badge tone={apiKey.trim() ? "ok" : "neutral"}>
+              {apiKey.trim() ? "Key loaded" : "No key"}
+            </Badge>
+          </div>
+        </div>
+
+        <main className="page-content">
+          {error && (
+            <div className="banner banner-err" role="alert">
+              <span><strong>Error:</strong> {error}</span>
+              <button type="button" className="btn btn-sm" onClick={() => setError(null)}>Dismiss</button>
             </div>
           )}
-          <form onSubmit={handleSaveCacheConfig} style={{ display: "grid", gap: "0.6rem", maxWidth: 420 }}>
-            <label><input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} /> Semantic Cache Enabled</label>
-            <label>Similarity Threshold (0–1)<input type="number" step="0.01" min="0" max="1" value={cacheThreshold} onChange={(e) => setCacheThreshold(e.target.value)} style={{ width: "100%" }} /></label>
-            <label>Default TTL (seconds)<input type="number" min="1" value={cacheTtl} onChange={(e) => setCacheTtl(e.target.value)} style={{ width: "100%" }} /></label>
-            <button type="submit" disabled={loading}>Save Cache Config</button>
-          </form>
-          {cacheConfig && <small>Embedding model: <code>{cacheConfig.embedding_provider}/{cacheConfig.embedding_model}</code> ({cacheConfig.embedding_dimensions} dims)</small>}
-          {cacheEntries && cacheEntries.items.length > 0 && (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-              <thead><tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}><th>Provider</th><th>Model</th><th>Status</th><th>Hits</th><th>Saved/Hit (INR)</th><th>Expires</th><th>Action</th></tr></thead>
-              <tbody>
-                {cacheEntries.items.map((e) => (
-                  <tr key={e.id} style={{ borderBottom: "1px solid #eee" }}>
-                    <td>{e.provider}</td><td>{e.model}</td><td>{e.cache_status}</td><td>{e.hit_count}</td><td>₹{e.original_cost_inr}</td><td>{new Date(e.expires_at).toLocaleString()}</td>
-                    <td>{e.cache_status === "active" && <button type="button" onClick={() => void handleInvalidateEntry(e.id)}>Invalidate</button>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          {notice && (
+            <div className="banner banner-ok" role="status">
+              <span>{notice}</span>
+              <button type="button" className="btn btn-sm" onClick={() => setNotice(null)}>Dismiss</button>
+            </div>
           )}
-        </section>
-      )}
 
-      {tab === "guardrails" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <button type="button" onClick={() => void loadGuardrails()} disabled={loading}>Refresh Policy</button>
-          {policy && (
-            <form onSubmit={handleSavePolicy} style={{ display: "grid", gap: "0.6rem", maxWidth: 520 }}>
-              {(!policy.pii_detection_enabled || !policy.input_validation_enabled || !policy.output_validation_enabled) && (
-                <div style={{ padding: "0.6rem", background: "#fef3c7", color: "#92400e" }}>
-                  Warning: one or more security guardrail protections are currently disabled.
+          {route === "dashboard" && (
+            <DashboardPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              knownTeamCount={sessionTeams.length}
+              onNavigate={navigate}
+              onError={setError}
+            />
+          )}
+
+          {route === "teams" && (
+            <TeamsPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              sessionTeams={sessionTeams}
+              onTeamCreated={handleTeamUpsert}
+              onKeyCreated={handleKeyCreated}
+              onNavigate={navigate}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "api-keys" && (
+            <ApiKeysPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              sessionTeams={sessionTeams}
+              sessionCreatedKeys={sessionCreatedKeys}
+              onKeyCreated={handleKeyCreated}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "budgets" && (
+            <BudgetsPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "rate-limits" && (
+            <RateLimitsPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "routing-policies" && (
+            <RoutingPoliciesPage
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              sessionTeams={sessionTeams}
+              onTeamUpdated={handleTeamUpsert}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "developer" && <DeveloperIntegrationPage baseUrl={baseUrl} />}
+
+          {route === "tester" && (
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Gateway Tester</h1>
+                  <p>Test OpenAI-compatible completions, routing strategies, SSE streaming, tool calling, and chaos headers.</p>
+                </div>
+              </div>
+              <form onSubmit={handleSend} className="card" style={{ display: "grid", gap: 12 }}>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <label>
+                    Model
+                    <select value={model} onChange={(e) => setModel(e.target.value)}>
+                      <option value="auto">auto</option>
+                      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                      <option value="gpt-4o-mini">gpt-4o-mini</option>
+                      <option value="gpt-4o">gpt-4o</option>
+                    </select>
+                  </label>
+                  <label>
+                    Routing Strategy
+                    <select value={strategy} onChange={(e) => setStrategy(e.target.value as RoutingStrategy)}>
+                      <option value="cheapest">cheapest</option>
+                      <option value="fastest">fastest</option>
+                      <option value="best_quality">best_quality</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  Optional X-Tomato-Chaos header
+                  <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" />
+                </label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
+                  <label><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream (SSE)</label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={useTools}
+                      onChange={(e) => {
+                        setUseTools(e.target.checked);
+                        if (e.target.checked) setPrompt("What is 25 multiplied by 4?");
+                      }}
+                    /> Include sample multiply tool
+                  </label>
+                </div>
+                <label>
+                  Message
+                  <textarea rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+                </label>
+                <div>
+                  <button type="submit" className="btn btn-primary" disabled={loading}>
+                    {loading ? "Sending..." : "Send Request"}
+                  </button>
+                </div>
+              </form>
+
+              {routing && (
+                <section className="card">
+                  <div className="card-header"><h2 className="card-title">Routing Metadata</h2></div>
+                  <div style={{ fontSize: 13 }}>
+                    Provider: <strong>{routing.provider ?? "n/a"}</strong> · Model: <code>{routing.model ?? "n/a"}</code> · Strategy: <strong>{routing.strategy ?? "n/a"}</strong> · Attempts: {routing.attempts ?? "n/a"} · Fallback: {routing.fallbackUsed ? "yes" : "no"} · Chaos: {routing.chaosTriggered ? "yes" : "no"}
+                  </div>
+                </section>
+              )}
+              {responseText && (
+                <section className="card">
+                  <div className="card-header"><h2 className="card-title">Response</h2></div>
+                  <pre style={{ whiteSpace: "pre-wrap" }}>{responseText}</pre>
+                </section>
+              )}
+              {toolCalls && (
+                <section className="card">
+                  <div className="card-header"><h2 className="card-title">Tool Calls (returned to client)</h2></div>
+                  <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify(toolCalls, null, 2)}</pre>
+                </section>
+              )}
+            </div>
+          )}
+
+          {route === "usage" && (
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Cost & Usage</h1>
+                  <p>Real token accounting and INR spending records for the authenticated team.</p>
+                </div>
+                <button type="button" className="btn" onClick={() => void loadUsage(page)} disabled={loading}>
+                  Refresh Usage
+                </button>
+              </div>
+              {summary && (
+                <div className="kpi-grid">
+                  <KpiCard label="Total Tokens" value={summary.total_tokens.toLocaleString()} hint={`In: ${summary.total_input_tokens} / Out: ${summary.total_output_tokens}`} />
+                  <KpiCard label="Total Spend (INR)" value={formatInr(summary.total_spent_inr)} hint={`Reserved: ${formatInr(summary.reserved_inr)}`} />
+                  <KpiCard label="Budget" value={summary.budget_amount != null ? formatInr(summary.budget_amount) : "None"} hint={summary.remaining_budget_inr != null ? `Remaining: ${formatInr(summary.remaining_budget_inr)}` : "No active budget"} />
+                  <KpiCard label="Consumed" value={summary.budget_consumption_percent != null ? `${summary.budget_consumption_percent}%` : "—"} hint={`Requests: ${summary.total_requests}`} />
                 </div>
               )}
-              <label><input type="checkbox" checked={policy.pii_detection_enabled} onChange={(e) => setPolicy({ ...policy, pii_detection_enabled: e.target.checked })} /> PII Detection Enabled</label>
-              <label>PII Action<select value={policy.pii_action} onChange={(e) => setPolicy({ ...policy, pii_action: e.target.value as "redact" | "block" })} style={{ width: "100%" }}><option value="redact">redact</option><option value="block">block</option></select></label>
-              <label>Blocked Topics (one per line; prefix <code>re:</code> for regex)<textarea rows={4} value={topicsText} onChange={(e) => setTopicsText(e.target.value)} style={{ width: "100%" }} /></label>
-              <label>Topic Filter Action<select value={policy.topic_filter_action} onChange={(e) => setPolicy({ ...policy, topic_filter_action: e.target.value as "block" | "log_only" })} style={{ width: "100%" }}><option value="block">block</option><option value="log_only">log_only</option></select></label>
-              <label><input type="checkbox" checked={policy.input_validation_enabled} onChange={(e) => setPolicy({ ...policy, input_validation_enabled: e.target.checked })} /> Input Validation Enabled</label>
-              <label><input type="checkbox" checked={policy.output_validation_enabled} onChange={(e) => setPolicy({ ...policy, output_validation_enabled: e.target.checked })} /> Output Validation Enabled</label>
-              <label><input type="checkbox" checked={policy.json_repair_enabled} onChange={(e) => setPolicy({ ...policy, json_repair_enabled: e.target.checked })} /> JSON Repair Enabled (max 1 attempt)</label>
-              <button type="submit" disabled={loading}>Save Guardrail Policy</button>
-            </form>
+              <section className="card">
+                {!history || history.items.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {apiKey.trim() ? "No usage records yet." : "Enter a team API key above to load usage history."}
+                  </p>
+                ) : (
+                  <>
+                    <div className="table-wrap">
+                      <table className="table">
+                        <thead>
+                          <tr><th>Date</th><th>Provider</th><th>Model</th><th>In</th><th>Out</th><th>Total</th><th>Cost (INR)</th><th>Status</th></tr>
+                        </thead>
+                        <tbody>
+                          {history.items.map((item) => (
+                            <tr key={item.id}>
+                              <td className="muted" style={{ fontSize: 12 }}>{formatDate(item.created_at)}</td>
+                              <td>{item.provider}</td>
+                              <td><code>{item.model}</code></td>
+                              <td>{item.input_tokens}</td>
+                              <td>{item.output_tokens}</td>
+                              <td>{item.total_tokens}{item.usage_is_estimated ? "*" : ""}</td>
+                              <td>{formatInr(item.cost_inr)}</td>
+                              <td><Badge tone={item.request_status === "success" ? "ok" : "warn"}>{item.request_status}</Badge></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="btn-row" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn btn-sm" disabled={page <= 1} onClick={() => void loadUsage(page - 1)}>Prev</button>
+                      <span style={{ fontSize: 12 }}>Page {history.page} of {history.total_pages}</span>
+                      <button type="button" className="btn btn-sm" disabled={page >= history.total_pages} onClick={() => void loadUsage(page + 1)}>Next</button>
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
           )}
-          <div style={{ borderTop: "1px solid #ddd", paddingTop: "0.75rem", maxWidth: 520 }}>
-            <h3>Test Guardrails (dry run)</h3>
-            <textarea rows={3} value={sampleText} onChange={(e) => setSampleText(e.target.value)} style={{ width: "100%" }} />
-            <button type="button" onClick={() => void handleTestGuardrails()} style={{ marginTop: "0.4rem" }}>Run Guardrail Test</button>
-            {testResult && (
-              <pre style={{ background: "#f3f4f6", padding: "0.6rem", marginTop: "0.5rem", whiteSpace: "pre-wrap" }}>
-                {JSON.stringify(testResult, null, 2)}
-              </pre>
-            )}
-          </div>
-        </section>
-      )}
 
-      {tab === "audit" && (
-        <section style={{ display: "grid", gap: "1rem" }}>
-          <button type="button" onClick={() => void loadAudit(auditPage)} disabled={loading}>Refresh Audit Logs</button>
-          {audit && audit.items.length === 0 && <p>No guardrail audit events recorded yet.</p>}
-          {audit && audit.items.length > 0 && (
-            <>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-                <thead><tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}><th>Timestamp</th><th>Request ID</th><th>Type</th><th>Action</th><th>Rule</th><th>Result</th></tr></thead>
-                <tbody>
-                  {audit.items.map((row) => (
-                    <tr key={row.id} style={{ borderBottom: "1px solid #eee" }}>
-                      <td>{new Date(row.created_at).toLocaleString()}</td><td><code>{row.request_id}</code></td><td>{row.guardrail_type}</td><td>{row.action}</td><td>{row.rule_identifier}</td><td>{row.detection_result}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-                <button type="button" disabled={auditPage <= 1} onClick={() => void loadAudit(auditPage - 1)}>Prev</button>
-                <span>Page {audit.page} of {audit.total_pages}</span>
-                <button type="button" disabled={auditPage >= audit.total_pages} onClick={() => void loadAudit(auditPage + 1)}>Next</button>
+          {route === "cache" && (
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Semantic Cache</h1>
+                  <p>Team-isolated pgvector similarity cache configuration, analytics, and invalidation.</p>
+                </div>
+                <div className="btn-row">
+                  <button type="button" className="btn" onClick={() => void loadCache()} disabled={loading}>Refresh Cache</button>
+                  <button type="button" className="btn btn-danger" onClick={() => void handleClearCache()} disabled={loading}>Invalidate Team Cache</button>
+                </div>
               </div>
-            </>
+              {cacheStats && (
+                <div className="kpi-grid">
+                  <KpiCard label="Lookups / Hits" value={`${cacheStats.total_lookups} / ${cacheStats.cache_hits}`} hint={`Misses: ${cacheStats.cache_misses}`} />
+                  <KpiCard label="Hit Rate" value={`${cacheStats.hit_rate_percent}%`} />
+                  <KpiCard label="Est. Cost Avoided" value={formatInr(cacheStats.estimated_cost_avoided_inr)} />
+                  <KpiCard label="Active Entries" value={cacheStats.active_entries} hint={`Expired: ${cacheStats.expired_entries}`} />
+                </div>
+              )}
+              <section className="card">
+                <form onSubmit={handleSaveCacheConfig} style={{ display: "grid", gap: 10, maxWidth: 440 }}>
+                  <label><input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} /> Semantic Cache Enabled</label>
+                  <label>Similarity Threshold (0–1)<input type="number" step="0.01" min="0" max="1" value={cacheThreshold} onChange={(e) => setCacheThreshold(e.target.value)} /></label>
+                  <label>Default TTL (seconds)<input type="number" min="1" value={cacheTtl} onChange={(e) => setCacheTtl(e.target.value)} /></label>
+                  <div><button type="submit" className="btn btn-primary" disabled={loading}>Save Cache Config</button></div>
+                </form>
+                {cacheConfig && (
+                  <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+                    Embedding model: <code>{cacheConfig.embedding_provider}/{cacheConfig.embedding_model}</code> ({cacheConfig.embedding_dimensions} dims)
+                  </div>
+                )}
+              </section>
+              {cacheEntries && cacheEntries.items.length > 0 && (
+                <section className="card">
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead><tr><th>Provider</th><th>Model</th><th>Status</th><th>Hits</th><th>Saved/Hit</th><th>Expires</th><th>Action</th></tr></thead>
+                      <tbody>
+                        {cacheEntries.items.map((e) => (
+                          <tr key={e.id}>
+                            <td>{e.provider}</td>
+                            <td><code>{e.model}</code></td>
+                            <td><Badge tone={e.cache_status === "active" ? "ok" : "neutral"}>{e.cache_status}</Badge></td>
+                            <td>{e.hit_count}</td>
+                            <td>{formatInr(e.original_cost_inr)}</td>
+                            <td className="muted" style={{ fontSize: 12 }}>{formatDate(e.expires_at)}</td>
+                            <td>{e.cache_status === "active" && <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleInvalidateEntry(e.id)}>Invalidate</button>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </div>
           )}
-        </section>
-      )}
 
-      {tab === "prompts" && (
-        <PromptsPanel
-          baseUrl={baseUrl}
-          apiKey={apiKey}
-          onError={setError}
-          onNotice={setNotice}
-        />
-      )}
+          {route === "guardrails" && (
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Guardrails</h1>
+                  <p>Configure PII detection/redaction, blocked topics, input/output validation, and JSON repair.</p>
+                </div>
+                <button type="button" className="btn" onClick={() => void loadGuardrails()} disabled={loading}>Refresh Policy</button>
+              </div>
+              {policy && (
+                <section className="card">
+                  <form onSubmit={handleSavePolicy} style={{ display: "grid", gap: 10, maxWidth: 540 }}>
+                    {(!policy.pii_detection_enabled || !policy.input_validation_enabled || !policy.output_validation_enabled) && (
+                      <div className="banner banner-warn">Warning: one or more security guardrail protections are currently disabled.</div>
+                    )}
+                    <label><input type="checkbox" checked={policy.pii_detection_enabled} onChange={(e) => setPolicy({ ...policy, pii_detection_enabled: e.target.checked })} /> PII Detection Enabled</label>
+                    <label>PII Action<select value={policy.pii_action} onChange={(e) => setPolicy({ ...policy, pii_action: e.target.value as "redact" | "block" })}><option value="redact">redact</option><option value="block">block</option></select></label>
+                    <label>Blocked Topics (one per line; prefix re: for regex)<textarea rows={4} value={topicsText} onChange={(e) => setTopicsText(e.target.value)} /></label>
+                    <label>Topic Filter Action<select value={policy.topic_filter_action} onChange={(e) => setPolicy({ ...policy, topic_filter_action: e.target.value as "block" | "log_only" })}><option value="block">block</option><option value="log_only">log_only</option></select></label>
+                    <label><input type="checkbox" checked={policy.input_validation_enabled} onChange={(e) => setPolicy({ ...policy, input_validation_enabled: e.target.checked })} /> Input Validation Enabled</label>
+                    <label><input type="checkbox" checked={policy.output_validation_enabled} onChange={(e) => setPolicy({ ...policy, output_validation_enabled: e.target.checked })} /> Output Validation Enabled</label>
+                    <label><input type="checkbox" checked={policy.json_repair_enabled} onChange={(e) => setPolicy({ ...policy, json_repair_enabled: e.target.checked })} /> JSON Repair Enabled (max 1 attempt)</label>
+                    <div><button type="submit" className="btn btn-primary" disabled={loading}>Save Guardrail Policy</button></div>
+                  </form>
+                </section>
+              )}
+              <section className="card">
+                <div className="card-header"><h2 className="card-title">Test Guardrails (dry run)</h2></div>
+                <div style={{ display: "grid", gap: 10, maxWidth: 540 }}>
+                  <textarea rows={3} value={sampleText} onChange={(e) => setSampleText(e.target.value)} />
+                  <div><button type="button" className="btn" onClick={() => void handleTestGuardrails()}>Run Guardrail Test</button></div>
+                  {testResult && <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify(testResult, null, 2)}</pre>}
+                </div>
+              </section>
+            </div>
+          )}
 
-      {tab === "evaluations" && (
-        <EvaluationsPanel
-          baseUrl={baseUrl}
-          apiKey={apiKey}
-          onError={setError}
-          onNotice={setNotice}
-        />
-      )}
+          {route === "audit" && (
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Guardrail Audit</h1>
+                  <p>PII-free audit log of guardrail triggers, redactions, blocks, and repair outcomes.</p>
+                </div>
+                <button type="button" className="btn" onClick={() => void loadAudit(auditPage)} disabled={loading}>Refresh Audit Logs</button>
+              </div>
+              <section className="card">
+                {!audit || audit.items.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {apiKey.trim() ? "No guardrail audit events recorded yet." : "Enter a team API key above to load audit logs."}
+                  </p>
+                ) : (
+                  <>
+                    <div className="table-wrap">
+                      <table className="table">
+                        <thead><tr><th>Timestamp</th><th>Request ID</th><th>Type</th><th>Action</th><th>Rule</th><th>Result</th></tr></thead>
+                        <tbody>
+                          {audit.items.map((row) => (
+                            <tr key={row.id}>
+                              <td className="muted" style={{ fontSize: 12 }}>{formatDate(row.created_at)}</td>
+                              <td><code>{row.request_id}</code></td>
+                              <td>{row.guardrail_type}</td>
+                              <td><Badge tone={row.action === "block" ? "err" : "warn"}>{row.action}</Badge></td>
+                              <td><code>{row.rule_identifier}</code></td>
+                              <td>{row.detection_result}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="btn-row" style={{ marginTop: 12 }}>
+                      <button type="button" className="btn btn-sm" disabled={auditPage <= 1} onClick={() => void loadAudit(auditPage - 1)}>Prev</button>
+                      <span style={{ fontSize: 12 }}>Page {audit.page} of {audit.total_pages}</span>
+                      <button type="button" className="btn btn-sm" disabled={auditPage >= audit.total_pages} onClick={() => void loadAudit(auditPage + 1)}>Next</button>
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
 
-      {tab === "observability" && (
-        <ObservabilityPanel
-          baseUrl={baseUrl}
-          apiKey={apiKey}
-          onError={setError}
-        />
-      )}
+          {route === "prompts" && (
+            <div className="card legacy-panel-wrap">
+              <PromptsPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
+            </div>
+          )}
 
-      {tab === "refund-agent" && (
-        <RefundAgentPanel
-          baseUrl={baseUrl}
-          apiKey={apiKey}
-          onError={setError}
-          onNotice={setNotice}
-        />
-      )}
-    </main>
+          {route === "evaluations" && (
+            <div className="card legacy-panel-wrap">
+              <EvaluationsPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
+            </div>
+          )}
+
+          {route === "observability" && (
+            <div className="card legacy-panel-wrap">
+              <ObservabilityPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} />
+            </div>
+          )}
+
+          {route === "refund-agent" && (
+            <div className="card legacy-panel-wrap">
+              <RefundAgentPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
   );
 }
 
