@@ -38,6 +38,7 @@ import { PromptsPanel } from "./components/prompts/PromptsPanel";
 import { EvaluationsPanel } from "./components/evaluations/EvaluationsPanel";
 import { ObservabilityPanel } from "./components/observability/ObservabilityPanel";
 import { RefundAgentPanel } from "./components/refund/RefundAgentPanel";
+import { AbRoutingPanel } from "./components/ab/AbRoutingPanel";
 import { DashboardPage } from "./components/admin/DashboardPage";
 import { TeamsPage } from "./components/admin/TeamsPage";
 import { TeamWorkspacePage } from "./components/admin/TeamWorkspacePage";
@@ -62,6 +63,7 @@ type RouteId =
   | "audit"
   | "prompts"
   | "evaluations"
+  | "ab-routing"
   | "usage"
   | "observability"
   | "refund-agent"
@@ -102,6 +104,7 @@ const NAV_GROUPS: Array<{ section: string; items: Array<{ id: RouteId; label: st
     items: [
       { id: "prompts", label: "Prompts" },
       { id: "evaluations", label: "Evaluations" },
+      { id: "ab-routing", label: "A/B Routing" },
     ],
   },
   {
@@ -151,6 +154,7 @@ function NavIcon({ id }: { id: RouteId }) {
     audit: "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z",
     prompts: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
     evaluations: "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
+    "ab-routing": "M6 3v12l-3-3m15 9V9l3 3M9 6h6M9 18h6",
     usage: "M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z",
     observability: "M3 12h4l3-9 4 18 3-9h4",
     "refund-agent": "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z",
@@ -1114,6 +1118,15 @@ export function App() {
               </div>
               <PromptsPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
             </div>
+          )}
+
+          {route === "ab-routing" && (
+            <AbRoutingPanel
+              baseUrl={baseUrl}
+              apiKey={apiKey}
+              onError={setError}
+              onNotice={setNotice}
+            />
           )}
 
           {route === "evaluations" && (

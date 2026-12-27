@@ -386,3 +386,36 @@ async def test_phase4_cache_and_guardrail_api_endpoints(
 
     assert (await async_client.get("/api/guardrails/audit", headers=headers)).status_code == 200
     assert (await async_client.get("/api/guardrails/stats", headers=headers)).status_code == 200
+
+
+def test_hindi_devanagari_pii_detection_and_redaction() -> None:
+    detector = PIIDetector()
+    redactor = PIIRedactor(detector)
+
+    ascii_to_dev = str.maketrans("0123456789", "०१२३४५६७८९")
+    valid_aadhaar_dev = _make_valid_verhoeff_aadhaar("23456789012").translate(ascii_to_dev)
+
+    sample = (
+        f"मेरा नाम राहुल शर्मा है। मेरा आधार नंबर {valid_aadhaar_dev} है, "
+        "मोबाइल +९१ ९८७६५ ४३२१०, पैन ABCPE1234F और ईमेल rahul@example.com है।"
+    )
+    matches = detector.detect(sample)
+    cats = {m.category for m in matches}
+    assert {"NAME", "AADHAAR", "PHONE", "PAN", "EMAIL"}.issubset(cats)
+
+    result = redactor.redact_text(sample)
+    assert result.match_count >= 5
+    assert "राहुल शर्मा" not in result.text
+    assert valid_aadhaar_dev not in result.text
+    assert "९८७६५ ४३२१०" not in result.text
+    assert "ABCPE1234F" not in result.text
+    assert "rahul@example.com" not in result.text
+    assert "[REDACTED_NAME]" in result.text
+    assert "[REDACTED_AADHAAR]" in result.text
+    assert "[REDACTED_PHONE]" in result.text
+    assert "[REDACTED_PAN]" in result.text
+    assert "[REDACTED_EMAIL]" in result.text
+
+    # Ordinary Hindi sentence with no PII must NOT trigger false positives.
+    clean = "नमस्ते, कृपया मुझे कृत्रिम बुद्धिमत्ता के बारे में संक्षेप में बताएं।"
+    assert detector.detect(clean) == []

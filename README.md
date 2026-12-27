@@ -509,7 +509,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system diagram, data model, 
 | **G1** | Admin UI for teams, keys, budgets, policies, audits & traces | **Implemented & Live** | 16 responsive routes with dark/light mode |
 | **G2** | Load test: 50 concurrent streams, gateway overhead p95 < 50 ms | **Partially met** | **50/50 (100%)** completed after SSE pool fix (p95 `3,406.99 ms` on single worker; honest gap analysis in [PERFORMANCE.md](PERFORMANCE.md)) |
 | **G3** | Shadow traffic comparison | **Not implemented** | Deferred |
-| **Bonus** | MCP server, A/B routing, Hindi PII | **Not implemented** | Deferred |
+| **Bonus 1** | **MCP server over the platform** (`POST /mcp` + `python -m app.mcp.server` stdio; `"which team spent the most yesterday?"`) | **Implemented & Verified** | 6 read-only DB-backed tools; `test_mcp_server.py` passed |
+| **Bonus 2** | **A/B routing with online metrics** (`ab_experiments`, `ab_experiment_results`, sticky `X-Tomato-AB-Key`, live UI tab) | **Implemented & Verified** | Migration `0008_ab_routing`; `test_ab_routing.py`: 2/2 passed |
+| **Bonus 3** | **PII detection for Hindi / Devanagari text** (`०–९` Aadhaar/phone + contextual Hindi names + PAN/email) | **Implemented & Verified** | `test_guardrails.py`: 7/7 passed (zero false positives) |
 
 ## Controlled Streaming Benchmark (`scripts/benchmark_streaming.py`)
 

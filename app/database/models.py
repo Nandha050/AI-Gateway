@@ -1296,3 +1296,81 @@ class Order(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class ABExperiment(Base):
+    """Per-team A/B routing experiment comparing two provider/model variants online."""
+
+    __tablename__ = "ab_experiments"
+    __table_args__ = (
+        CheckConstraint(
+            "traffic_split_percent >= 0 AND traffic_split_percent <= 100",
+            name="ck_ab_split_range",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'paused', 'completed')",
+            name="ck_ab_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    variant_a_provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    variant_a_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    variant_b_provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    variant_b_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    traffic_split_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="active", server_default="active", index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class ABExperimentResult(Base):
+    """Per-request online metric observation recorded for an A/B experiment variant."""
+
+    __tablename__ = "ab_experiment_results"
+    __table_args__ = (
+        CheckConstraint("variant IN ('A', 'B')", name="ck_ab_result_variant"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ab_experiments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    variant: Mapped[str] = mapped_column(String(1), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    latency_ms: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0.0)
+    ttft_ms: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"))
+    succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

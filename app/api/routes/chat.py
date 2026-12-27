@@ -37,6 +37,7 @@ async def create_chat_completion(
     trace_publisher: Annotated[TracePublisher, Depends(get_trace_publisher)],
     x_tomato_strategy: Annotated[str | None, Header(alias="X-Tomato-Strategy")] = None,
     x_tomato_chaos: Annotated[str | None, Header(alias="X-Tomato-Chaos")] = None,
+    x_tomato_ab_key: Annotated[str | None, Header(alias="X-Tomato-AB-Key")] = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """OpenAI-compatible chat completion endpoint with RPM, budget, routing, and accounting."""
     # Enforce per-API-key RPM ONCE per logical client request (before retries/fallback).
@@ -69,6 +70,7 @@ async def create_chat_completion(
             api_key_id=auth.api_key.id,
             requested_strategy=x_tomato_strategy,
             chaos_header=x_tomato_chaos,
+            ab_key=x_tomato_ab_key,
         )
         headers = {
             "Cache-Control": "no-cache",
@@ -89,6 +91,7 @@ async def create_chat_completion(
         api_key_id=auth.api_key.id,
         requested_strategy=x_tomato_strategy,
         chaos_header=x_tomato_chaos,
+        ab_key=x_tomato_ab_key,
     )
     for key, value in {**rl_result.to_headers(), **trace.to_headers()}.items():
         response.headers[key] = value

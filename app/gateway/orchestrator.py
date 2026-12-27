@@ -29,9 +29,10 @@ from app.database.models import Team
 from app.gateway.chaos import ChaosDirective, parse_chaos_header
 from app.gateway.circuit_breaker import CircuitBreaker
 from app.gateway.fallback import AttemptRecord, ExecutionTrace
-from app.gateway.model_catalog import ModelCatalog
+from app.gateway.model_catalog import ModelCatalog, ModelSpec
 from app.gateway.retry import RetryPolicy
 from app.gateway.router import GatewayRouter
+from app.routing.ab_router import ABAssignment, ABRoutingService, choose_ab_variant
 from app.guardrails.guardrail_engine import (
     AuditEventDraft,
     EffectiveGuardrailPolicy,
@@ -100,6 +101,92 @@ class GatewayOrchestrator:
         self._guardrail_engine = guardrail_engine
         self._guardrail_audit_service = guardrail_audit_service
         self._trace_publisher = trace_publisher
+        self._ab_routing_service = ABRoutingService()
+
+    async def _resolve_ab_assignment(
+        self,
+        team_id: uuid.UUID,
+        ab_key: str | None,
+    ) -> ABAssignment | None:
+        if self._db_manager is None:
+            return None
+        try:
+            async with self._db_manager.session_factory() as session:
+                exp = await self._ab_routing_service.get_active_experiment(session, team_id)
+                if exp is None:
+                    return None
+                return choose_ab_variant(exp, sticky_key=ab_key)
+        except Exception as exc:
+            logger.warning("A/B experiment lookup failed (continuing normally): %s", exc)
+            return None
+
+    def _apply_ab_priority(
+        self,
+        candidates: list[ModelSpec],
+        assignment: ABAssignment | None,
+    ) -> list[ModelSpec]:
+        if assignment is None:
+            return candidates
+        matched = [
+            c
+            for c in candidates
+            if c.provider == assignment.provider and c.model == assignment.model
+        ]
+        if matched:
+            rest = [c for c in candidates if c is not matched[0]]
+            return [matched[0], *rest]
+        provider = self._registry.get_by_name(assignment.provider)
+        if provider is None or not provider.is_configured():
+            return candidates
+        spec = self._catalog.get_model(assignment.provider, assignment.model) or ModelSpec(
+            provider=assignment.provider,
+            model=assignment.model,
+            input_price_per_1m=0.0,
+            output_price_per_1m=0.0,
+            estimated_latency_ms=500.0,
+            quality_score=80.0,
+            max_context_tokens=128_000,
+            supports_streaming=True,
+            supports_tools=True,
+        )
+        return [spec, *candidates]
+
+    async def _record_ab_result(
+        self,
+        *,
+        assignment: ABAssignment | None,
+        request_id: str,
+        provider: str,
+        model: str,
+        latency_ms: float,
+        ttft_ms: float | None = None,
+        usage: UsageInfo | None = None,
+        cost_inr: Decimal = Decimal("0"),
+        succeeded: bool = True,
+        error_code: str | None = None,
+    ) -> None:
+        if assignment is None or self._db_manager is None:
+            return
+        try:
+            async with self._db_manager.session_factory() as session:
+                await self._ab_routing_service.record_result(
+                    session,
+                    experiment_id=assignment.experiment_id,
+                    request_id=request_id,
+                    variant=assignment.variant,
+                    provider=provider,
+                    model=model,
+                    latency_ms=latency_ms,
+                    ttft_ms=ttft_ms,
+                    input_tokens=usage.prompt_tokens if usage else 0,
+                    output_tokens=usage.completion_tokens if usage else 0,
+                    total_tokens=usage.total_tokens if usage else 0,
+                    cost_inr=cost_inr,
+                    succeeded=succeeded,
+                    error_code=error_code,
+                )
+        except Exception as exc:
+            logger.warning("Failed to record A/B routing metric: %s", exc)
 
     async def _emit_trace(
         self,
@@ -382,6 +469,7 @@ class GatewayOrchestrator:
         evaluation_run_id: str | None = None,
         prompt_id: uuid.UUID | None = None,
         prompt_version_id: uuid.UUID | None = None,
+        ab_key: str | None = None,
     ) -> tuple[ChatCompletionResponse, ExecutionTrace]:
         request_id = _new_request_id()
         started_at = datetime.now(timezone.utc)
@@ -498,12 +586,21 @@ class GatewayOrchestrator:
             )
             return cached_resp, trace
 
-        # 3. Routing + Atomic budget reservation + Provider execution.
+        # 3. Routing + optional A/B experiment + Atomic budget reservation + Provider execution.
         chaos = self._parse_chaos(chaos_header)
+        ab_assignment = await self._resolve_ab_assignment(team.id, ab_key)
         plan = await self._router.build_plan(
             working_request,
             requested_strategy=requested_strategy,
             team_policy=getattr(team, "routing_policy", None),
+        )
+        ordered_candidates = self._apply_ab_priority(plan.candidates, ab_assignment)
+        plan = type(plan)(
+            strategy_used=plan.strategy_used,
+            candidates=ordered_candidates,
+            estimated_input_tokens=plan.estimated_input_tokens,
+            estimated_output_tokens=plan.estimated_output_tokens,
+            is_auto=plan.is_auto,
         )
         trace = ExecutionTrace(
             strategy=plan.strategy_used,
@@ -513,6 +610,8 @@ class GatewayOrchestrator:
             pii_redacted=pii_redacted,
             prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
             evaluation_run_id=evaluation_run_id,
+            ab_experiment_id=str(ab_assignment.experiment_id) if ab_assignment else None,
+            ab_variant=ab_assignment.variant if ab_assignment else None,
         )
 
         primary_spec = plan.candidates[0]
@@ -887,6 +986,16 @@ class GatewayOrchestrator:
                     "latency_ms": round(latency_ms, 1),
                 },
             )
+            await self._record_ab_result(
+                assignment=ab_assignment,
+                request_id=request_id,
+                provider=spec.provider,
+                model=spec.model,
+                latency_ms=latency_ms,
+                usage=response.usage,
+                cost_inr=primary_cost.cost_inr if primary_cost is not None else Decimal("0"),
+                succeeded=True,
+            )
             await self._emit_trace(
                 request_id=request_id,
                 team_id=team.id,
@@ -970,6 +1079,7 @@ class GatewayOrchestrator:
         evaluation_run_id: str | None = None,
         prompt_id: uuid.UUID | None = None,
         prompt_version_id: uuid.UUID | None = None,
+        ab_key: str | None = None,
     ) -> tuple[AsyncIterator[str], ExecutionTrace]:
         """Open a streaming response with guardrails, pre-first-chunk fallback, and full accounting."""
         request_id = _new_request_id()
@@ -1107,10 +1217,19 @@ class GatewayOrchestrator:
             return _cached_sse_events(), trace
 
         chaos = self._parse_chaos(chaos_header)
+        ab_assignment = await self._resolve_ab_assignment(team.id, ab_key)
         plan = await self._router.build_plan(
             working_request,
             requested_strategy=requested_strategy,
             team_policy=getattr(team, "routing_policy", None),
+        )
+        ordered_candidates = self._apply_ab_priority(plan.candidates, ab_assignment)
+        plan = type(plan)(
+            strategy_used=plan.strategy_used,
+            candidates=ordered_candidates,
+            estimated_input_tokens=plan.estimated_input_tokens,
+            estimated_output_tokens=plan.estimated_output_tokens,
+            is_auto=plan.is_auto,
         )
         trace = ExecutionTrace(
             strategy=plan.strategy_used,
@@ -1120,6 +1239,8 @@ class GatewayOrchestrator:
             pii_redacted=pii_redacted,
             prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
             evaluation_run_id=evaluation_run_id,
+            ab_experiment_id=str(ab_assignment.experiment_id) if ab_assignment else None,
+            ab_variant=ab_assignment.variant if ab_assignment else None,
         )
 
         primary_spec = plan.candidates[0]
@@ -1378,6 +1499,18 @@ class GatewayOrchestrator:
                                 ),
                                 lookup_outcome=lookup_outcome,
                             )
+                    await self._record_ab_result(
+                        assignment=ab_assignment,
+                        request_id=request_id,
+                        provider=_spec_provider,
+                        model=_spec_model,
+                        latency_ms=(time.monotonic() - _started) * 1000.0,
+                        ttft_ms=ttft_ms,
+                        usage=last_usage,
+                        cost_inr=stream_cost.cost_inr if stream_cost is not None else Decimal("0"),
+                        succeeded=completed_cleanly,
+                        error_code=stream_error_code,
+                    )
                     trace_st: TraceStatus = (
                         "success"
                         if final_status == "success"

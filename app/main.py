@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes import (
+    ab_routing,
     budgets,
     cache,
     chat,
@@ -19,6 +20,7 @@ from app.api.routes import (
     evaluations,
     guardrails,
     health,
+    mcp,
     observability,
     pricing,
     prompts,
@@ -376,6 +378,7 @@ def create_app(
                 "X-Tomato-Chaos",
                 "X-Tomato-Actor",
                 "X-Tomato-Admin-Key",
+                "X-Tomato-AB-Key",
             ],
             expose_headers=[
                 "X-Tomato-Request-Id",
@@ -393,6 +396,8 @@ def create_app(
                 "X-Tomato-Prompt-Version",
                 "X-Tomato-Prompt-Version-Id",
                 "X-Tomato-Eval-Run-Id",
+                "X-Tomato-AB-Experiment",
+                "X-Tomato-AB-Variant",
                 "X-RateLimit-Limit",
                 "X-RateLimit-Remaining",
                 "X-RateLimit-Reset",
@@ -481,6 +486,8 @@ def create_app(
     app.include_router(traces.router)
     app.include_router(observability.router)
     app.include_router(refund_agent.router)
+    app.include_router(ab_routing.router)
+    app.include_router(mcp.router)
 
     if resolved_settings.eval_api_enabled:
         app.include_router(eval_hooks.router)

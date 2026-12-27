@@ -23,6 +23,7 @@ class GatewayService:
         api_key_id: uuid.UUID | None = None,
         requested_strategy: str | None = None,
         chaos_header: str | None = None,
+        ab_key: str | None = None,
     ) -> tuple[ChatCompletionResponse, ExecutionTrace]:
         return await self._orchestrator.complete(
             request,
@@ -30,6 +31,7 @@ class GatewayService:
             api_key_id=api_key_id,
             requested_strategy=requested_strategy,
             chaos_header=chaos_header,
+            ab_key=ab_key,
         )
 
     async def stream_sse(
@@ -40,6 +42,7 @@ class GatewayService:
         api_key_id: uuid.UUID | None = None,
         requested_strategy: str | None = None,
         chaos_header: str | None = None,
+        ab_key: str | None = None,
     ) -> tuple[AsyncIterator[str], ExecutionTrace]:
         return await self._orchestrator.open_stream(
             request,
@@ -47,4 +50,5 @@ class GatewayService:
             api_key_id=api_key_id,
             requested_strategy=requested_strategy,
             chaos_header=chaos_header,
+            ab_key=ab_key,
         )

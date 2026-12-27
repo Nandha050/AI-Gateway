@@ -102,6 +102,12 @@ flowchart TB
 | `0005_prompts_and_evaluations` | M6 | `prompts`, `prompt_versions`, `prompt_audit_logs`, `evaluation_datasets`, `evaluation_cases`, `evaluation_runs`, `evaluation_results`, `evaluation_comparisons` | Immutable prompt versions (`draft` / `published`), publish & rollback audit trail, versioned datasets, case×version×model comparison matrix |
 | `0006_observability_traces` | M7 | `request_traces`, `trace_provider_attempts` | Unique `event_id` for idempotent worker commits; latency, TTFT, tokens, INR cost, cache hit/similarity, fallback, guardrail actions |
 | `0007_orders_table` | M8 | `orders` | Mock orders (`ORD101`–`ORD105`) with `status`, `return_eligible`, `refund_status`, and atomic duplicate-refund protection |
+| `0008_ab_routing` | Bonus | `ab_experiments`, `ab_experiment_results` | Per-team weighted/sticky A/B provider/model experiments and online latency, token, cost & success-rate metrics |
+
+### Bonus Platform Extensions
+- **MCP Server (`app/mcp/`, `app/api/routes/mcp.py`):** Standard JSON-RPC 2.0 MCP server exposed both over live HTTP (`GET/POST /mcp`) and `stdio` (`python -m app.mcp.server`) with 6 read-only analytics tools (`top_spending_team`, `get_team_usage`, `get_provider_health`, `get_latency_metrics`, `get_guardrail_summary`, `list_recent_traces`).
+- **A/B Routing (`app/routing/ab_router.py`, `app/api/routes/ab_routing.py`):** Prioritizes assigned Variant A/B while keeping full fallback & circuit-breaker safety; exposes `X-Tomato-AB-Experiment` and `X-Tomato-AB-Variant`.
+- **Hindi / Devanagari PII Detection (`app/guardrails/pii_detector.py`):** 1:1 Devanagari digit normalization (`०–९` → `0–9`) preserving exact span offsets for Verhoeff Aadhaar and phone redaction, plus contextual Hindi name redaction.
 
 ---
 

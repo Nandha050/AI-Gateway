@@ -39,6 +39,8 @@ class ExecutionTrace:
     actual_cost_inr: Decimal | None = None
     prompt_version_id: str | None = None
     evaluation_run_id: str | None = None
+    ab_experiment_id: str | None = None
+    ab_variant: str | None = None
 
     def attempted_providers(self) -> list[str]:
         return [record.provider for record in self.attempts]
@@ -63,6 +65,10 @@ class ExecutionTrace:
             headers["X-Tomato-Prompt-Version-Id"] = self.prompt_version_id
         if self.evaluation_run_id:
             headers["X-Tomato-Eval-Run-Id"] = self.evaluation_run_id
+        if self.ab_experiment_id:
+            headers["X-Tomato-AB-Experiment"] = self.ab_experiment_id
+        if self.ab_variant:
+            headers["X-Tomato-AB-Variant"] = self.ab_variant
         return headers
 
 
