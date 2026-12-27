@@ -5,7 +5,6 @@ import {
   fetchCacheConfig,
   fetchCacheEntries,
   fetchCacheStats,
-  fetchGuardrailAudit,
   fetchGuardrailPolicy,
   fetchUsageHistory,
   fetchUsageSummary,
@@ -20,7 +19,6 @@ import type {
   CacheConfig,
   CacheEntriesResponse,
   CacheStats,
-  GuardrailAuditResponse,
   GuardrailPolicy,
   GuardrailTestResponse,
   RoutingHeaders,
@@ -35,11 +33,13 @@ import { ObservabilityPanel } from "./components/observability/ObservabilityPane
 import { RefundAgentPanel } from "./components/refund/RefundAgentPanel";
 import { DashboardPage } from "./components/admin/DashboardPage";
 import { TeamsPage } from "./components/admin/TeamsPage";
+import { TeamWorkspacePage } from "./components/admin/TeamWorkspacePage";
 import { ApiKeysPage } from "./components/admin/ApiKeysPage";
 import { BudgetsPage } from "./components/admin/BudgetsPage";
 import { RateLimitsPage } from "./components/admin/RateLimitsPage";
 import { RoutingPoliciesPage } from "./components/admin/RoutingPoliciesPage";
 import { DeveloperIntegrationPage } from "./components/admin/DeveloperIntegrationPage";
+import { AdminAuditPage } from "./components/admin/AdminAuditPage";
 import { Badge, KpiCard, formatDate, formatInr } from "./components/ui/Primitives";
 
 type RouteId =
@@ -115,9 +115,14 @@ const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((group) =>
 
 const VALID_ROUTES = new Set<RouteId>(ALL_NAV_ITEMS.map((item) => item.id));
 
-function parseRouteFromHash(): RouteId {
-  const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase() as RouteId;
-  return VALID_ROUTES.has(raw) ? raw : "dashboard";
+function parseHash(): { route: RouteId; teamId: string | null } {
+  const raw = window.location.hash.replace(/^#\/?/, "").trim();
+  const teamMatch = raw.match(/^teams\/([0-9a-f-]{8,})$/i);
+  if (teamMatch) {
+    return { route: "teams", teamId: teamMatch[1] };
+  }
+  const normalized = raw.toLowerCase() as RouteId;
+  return { route: VALID_ROUTES.has(normalized) ? normalized : "dashboard", teamId: null };
 }
 
 function NavIcon({ id }: { id: RouteId }) {
@@ -174,7 +179,10 @@ export function App() {
   const [baseUrl, setBaseUrl] = useState("http://localhost:8000");
   // Security: API keys are kept strictly in React memory, never in localStorage/URLs.
   const [apiKey, setApiKey] = useState("");
-  const [route, setRoute] = useState<RouteId>(() => parseRouteFromHash());
+  const [teamKeys, setTeamKeys] = useState<Record<string, string>>({});
+  const [initialHash] = useState(() => parseHash());
+  const [route, setRoute] = useState<RouteId>(initialHash.route);
+  const [activeTeamId, setActiveTeamId] = useState<string | null>(initialHash.teamId);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     window.localStorage.getItem("tomato_theme") === "dark" ? "dark" : "light"
@@ -219,8 +227,6 @@ export function App() {
     "My email is rahul@example.com and phone is 9876543210."
   );
   const [testResult, setTestResult] = useState<GuardrailTestResponse | null>(null);
-  const [audit, setAudit] = useState<GuardrailAuditResponse | null>(null);
-  const [auditPage, setAuditPage] = useState(1);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -229,7 +235,9 @@ export function App() {
 
   useEffect(() => {
     function onHashChange() {
-      setRoute(parseRouteFromHash());
+      const parsed = parseHash();
+      setRoute(parsed.route);
+      setActiveTeamId(parsed.teamId);
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -239,9 +247,23 @@ export function App() {
     const next = (VALID_ROUTES.has(target as RouteId) ? target : "dashboard") as RouteId;
     window.location.hash = `#/${next}`;
     setRoute(next);
+    setActiveTeamId(null);
     setSidebarOpen(false);
     setError(null);
     setNotice(null);
+  }, []);
+
+  const openTeamWorkspace = useCallback((teamId: string) => {
+    window.location.hash = `#/teams/${teamId}`;
+    setRoute("teams");
+    setActiveTeamId(teamId);
+    setSidebarOpen(false);
+    setError(null);
+    setNotice(null);
+  }, []);
+
+  const setTeamApiKey = useCallback((teamId: string, rawKey: string) => {
+    setTeamKeys((prev) => ({ ...prev, [teamId]: rawKey }));
   }, []);
 
   const handleTeamUpsert = useCallback((team: TeamRecord) => {
@@ -375,31 +397,12 @@ export function App() {
     }
   }, [baseUrl, apiKey]);
 
-  const loadAudit = useCallback(
-    async (targetPage = 1) => {
-      if (!apiKey.trim()) return;
-      setError(null);
-      setLoading(true);
-      try {
-        const data = await fetchGuardrailAudit(baseUrl, apiKey, targetPage, 10);
-        setAudit(data);
-        setAuditPage(targetPage);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load guardrail audit logs.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [baseUrl, apiKey]
-  );
-
   useEffect(() => {
     if (!apiKey.trim()) return;
     if (route === "usage") void loadUsage(1);
     if (route === "cache") void loadCache();
     if (route === "guardrails") void loadGuardrails();
-    if (route === "audit") void loadAudit(1);
-  }, [route, apiKey, loadUsage, loadCache, loadGuardrails, loadAudit]);
+  }, [route, apiKey, loadUsage, loadCache, loadGuardrails]);
 
   async function handleSaveCacheConfig(event: React.FormEvent) {
     event.preventDefault();
@@ -485,6 +488,32 @@ export function App() {
       setTestResult(await testGuardrailText(baseUrl, apiKey, sampleText));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Guardrail test failed.");
+    }
+  }
+
+  async function handleLiveGuardrailTest() {
+    if (!requireKey()) return;
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await sendChatCompletion(
+        {
+          model: "auto",
+          messages: [{ role: "user", content: sampleText }],
+          stream: false,
+        },
+        { baseUrl, apiKey, strategy: "cheapest" }
+      );
+      setNotice(
+        `Live request completed (provider: ${res.routing.provider ?? "n/a"}, PII redacted: ${res.routing.piiRedacted ? "yes" : "no"}). Check Guardrail Audit for recorded events.`
+      );
+    } catch (err) {
+      setNotice(
+        `Gateway blocked/rejected live test as expected: ${err instanceof Error ? err.message : "blocked"}. An audit log row has been recorded — open Guardrail Audit to view it.`
+      );
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -600,21 +629,33 @@ export function App() {
           {route === "dashboard" && (
             <DashboardPage
               baseUrl={baseUrl}
-              apiKey={apiKey}
-              knownTeamCount={sessionTeams.length}
               onNavigate={navigate}
+              onOpenTeam={openTeamWorkspace}
               onError={setError}
             />
           )}
 
-          {route === "teams" && (
+          {route === "teams" && !activeTeamId && (
             <TeamsPage
               baseUrl={baseUrl}
-              apiKey={apiKey}
-              sessionTeams={sessionTeams}
+              teamKeys={teamKeys}
               onTeamCreated={handleTeamUpsert}
               onKeyCreated={handleKeyCreated}
-              onNavigate={navigate}
+              onSetTeamKey={setTeamApiKey}
+              onOpenTeam={openTeamWorkspace}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
+          {route === "teams" && activeTeamId && (
+            <TeamWorkspacePage
+              baseUrl={baseUrl}
+              teamId={activeTeamId}
+              teamApiKey={teamKeys[activeTeamId] ?? ""}
+              onSetTeamKey={setTeamApiKey}
+              onKeyCreated={handleKeyCreated}
+              onBack={() => navigate("teams")}
               onError={setError}
               onNotice={setNotice}
             />
@@ -695,7 +736,7 @@ export function App() {
                   Optional X-Tomato-Chaos header
                   <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" />
                 </label>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
                   <label><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream (SSE)</label>
                   <label>
                     <input
@@ -707,6 +748,9 @@ export function App() {
                       }}
                     /> Include sample multiply tool
                   </label>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    Note: Streaming and tool-calling requests always bypass semantic cache.
+                  </span>
                 </div>
                 <label>
                   Message
@@ -721,9 +765,19 @@ export function App() {
 
               {routing && (
                 <section className="card">
-                  <div className="card-header"><h2 className="card-title">Routing Metadata</h2></div>
-                  <div style={{ fontSize: 13 }}>
-                    Provider: <strong>{routing.provider ?? "n/a"}</strong> · Model: <code>{routing.model ?? "n/a"}</code> · Strategy: <strong>{routing.strategy ?? "n/a"}</strong> · Attempts: {routing.attempts ?? "n/a"} · Fallback: {routing.fallbackUsed ? "yes" : "no"} · Chaos: {routing.chaosTriggered ? "yes" : "no"}
+                  <div className="card-header"><h2 className="card-title">Routing &amp; Cache Metadata</h2></div>
+                  <div style={{ fontSize: 13, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    <Badge tone="neutral">Provider: {routing.provider ?? "n/a"}</Badge>
+                    <Badge tone="neutral">Model: {routing.model ?? "n/a"}</Badge>
+                    <Badge tone="info">Strategy: {routing.strategy ?? "n/a"}</Badge>
+                    <Badge tone={routing.cacheStatus === "HIT" ? "ok" : routing.cacheStatus === "BYPASS" ? "warn" : "neutral"}>
+                      Cache: {routing.cacheStatus ?? "n/a"}
+                      {routing.cacheSimilarity ? ` (${routing.cacheSimilarity})` : ""}
+                    </Badge>
+                    {routing.piiRedacted && <Badge tone="warn">PII Redacted</Badge>}
+                    {routing.fallbackUsed && <Badge tone="warn">Fallback Used</Badge>}
+                    {routing.chaosTriggered && <Badge tone="err">Chaos Triggered</Badge>}
+                    {routing.requestId && <code>{routing.requestId}</code>}
                   </div>
                 </section>
               )}
@@ -885,10 +939,24 @@ export function App() {
                 </section>
               )}
               <section className="card">
-                <div className="card-header"><h2 className="card-title">Test Guardrails (dry run)</h2></div>
-                <div style={{ display: "grid", gap: 10, maxWidth: 540 }}>
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">Test Guardrails</h2>
+                    <p className="card-subtitle">
+                      Dry run previews redaction/topic matching without creating audit logs. Use &quot;Send Live Gateway Test&quot; to record a real audit event.
+                    </p>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gap: 10, maxWidth: 560 }}>
                   <textarea rows={3} value={sampleText} onChange={(e) => setSampleText(e.target.value)} />
-                  <div><button type="button" className="btn" onClick={() => void handleTestGuardrails()}>Run Guardrail Test</button></div>
+                  <div className="btn-row">
+                    <button type="button" className="btn" onClick={() => void handleTestGuardrails()} disabled={loading}>
+                      Run Dry-Run Test (no audit log)
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={() => void handleLiveGuardrailTest()} disabled={loading}>
+                      Send Live Gateway Test (records audit)
+                    </button>
+                  </div>
                   {testResult && <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify(testResult, null, 2)}</pre>}
                 </div>
               </section>
@@ -896,47 +964,11 @@ export function App() {
           )}
 
           {route === "audit" && (
-            <div style={{ display: "grid", gap: 18 }}>
-              <div className="page-header">
-                <div>
-                  <h1>Guardrail Audit</h1>
-                  <p>PII-free audit log of guardrail triggers, redactions, blocks, and repair outcomes.</p>
-                </div>
-                <button type="button" className="btn" onClick={() => void loadAudit(auditPage)} disabled={loading}>Refresh Audit Logs</button>
-              </div>
-              <section className="card">
-                {!audit || audit.items.length === 0 ? (
-                  <p className="muted" style={{ margin: 0 }}>
-                    {apiKey.trim() ? "No guardrail audit events recorded yet." : "Enter a team API key above to load audit logs."}
-                  </p>
-                ) : (
-                  <>
-                    <div className="table-wrap">
-                      <table className="table">
-                        <thead><tr><th>Timestamp</th><th>Request ID</th><th>Type</th><th>Action</th><th>Rule</th><th>Result</th></tr></thead>
-                        <tbody>
-                          {audit.items.map((row) => (
-                            <tr key={row.id}>
-                              <td className="muted" style={{ fontSize: 12 }}>{formatDate(row.created_at)}</td>
-                              <td><code>{row.request_id}</code></td>
-                              <td>{row.guardrail_type}</td>
-                              <td><Badge tone={row.action === "block" ? "err" : "warn"}>{row.action}</Badge></td>
-                              <td><code>{row.rule_identifier}</code></td>
-                              <td>{row.detection_result}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="btn-row" style={{ marginTop: 12 }}>
-                      <button type="button" className="btn btn-sm" disabled={auditPage <= 1} onClick={() => void loadAudit(auditPage - 1)}>Prev</button>
-                      <span style={{ fontSize: 12 }}>Page {audit.page} of {audit.total_pages}</span>
-                      <button type="button" className="btn btn-sm" disabled={auditPage >= audit.total_pages} onClick={() => void loadAudit(auditPage + 1)}>Next</button>
-                    </div>
-                  </>
-                )}
-              </section>
-            </div>
+            <AdminAuditPage
+              baseUrl={baseUrl}
+              onOpenTeam={openTeamWorkspace}
+              onError={setError}
+            />
           )}
 
           {route === "prompts" && (

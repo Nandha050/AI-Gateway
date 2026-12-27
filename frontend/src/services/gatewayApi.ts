@@ -37,6 +37,10 @@ function readRoutingHeaders(headers: Headers): RoutingHeaders {
     attempts: headers.get("X-Tomato-Attempts"),
     fallbackUsed: headers.get("X-Tomato-Fallback-Used") === "true",
     chaosTriggered: headers.get("X-Tomato-Chaos-Triggered") === "true",
+    cacheStatus: headers.get("X-Tomato-Cache"),
+    cacheSimilarity: headers.get("X-Tomato-Cache-Similarity"),
+    piiRedacted: headers.get("X-Tomato-PII-Redacted") === "true",
+    requestId: headers.get("X-Tomato-Request-Id"),
   };
 }
 

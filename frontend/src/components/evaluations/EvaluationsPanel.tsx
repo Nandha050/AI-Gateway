@@ -33,6 +33,38 @@ const SAMPLE_JSONL = [
   '{"input":{"question":"Capital of India?"},"expected_output":"New Delhi","expected_keywords":["New Delhi"]}',
 ].join("\n");
 
+const SAMPLE_JSON_ARRAY = JSON.stringify(
+  [
+    { input: { question: "What is 2+2?" }, expected_output: "4", expected_keywords: ["4"] },
+    {
+      input: { question: "Capital of India?" },
+      expected_output: "New Delhi",
+      expected_keywords: ["New Delhi"],
+    },
+  ],
+  null,
+  2
+);
+
+function detectImportFormat(text: string): "json" | "jsonl" | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("[")) return "json";
+  const nonEmptyLines = trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (nonEmptyLines.length > 1 && nonEmptyLines.every((line) => line.trim().startsWith("{"))) {
+    return "jsonl";
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      JSON.parse(trimmed);
+      return "json";
+    } catch {
+      return "jsonl";
+    }
+  }
+  return null;
+}
+
 export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
   const [datasets, setDatasets] = useState<DatasetItem[]>([]);
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
@@ -113,11 +145,49 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
 
   async function handleImport(e: React.FormEvent) {
     e.preventDefault();
-    if (!ensureKey() || !importDsId) return;
+    onError(null);
+    if (!ensureKey()) return;
+    if (!importDsId) {
+      onError("Please select a target dataset before importing cases.");
+      return;
+    }
+    if (!importContent.trim()) {
+      onError("Paste at least one test case in JSON array or JSONL format.");
+      return;
+    }
+
+    const detected = detectImportFormat(importContent);
+    let effectiveFmt = importFmt;
+    if (detected && detected !== importFmt) {
+      effectiveFmt = detected;
+      setImportFmt(detected);
+    }
+
+    // Client-side validation for crystal-clear errors before hitting the backend
+    if (effectiveFmt === "json") {
+      try {
+        const parsed = JSON.parse(importContent);
+        if (!Array.isArray(parsed) && typeof parsed !== "object") {
+          onError("JSON import must be a JSON array ([{...}, {...}]) or select JSONL for one object per line.");
+          return;
+        }
+      } catch (parseErr) {
+        onError(
+          `Invalid JSON syntax (${parseErr instanceof Error ? parseErr.message : "parse error"}). ` +
+            "For multiple objects on separate lines, switch the format dropdown to JSONL."
+        );
+        return;
+      }
+    }
+
     try {
-      const res = await importDatasetCases(baseUrl, apiKey, importDsId, importFmt, importContent);
+      const res = await importDatasetCases(baseUrl, apiKey, importDsId, effectiveFmt, importContent);
+      const autoNote =
+        detected && detected !== importFmt
+          ? ` (auto-detected ${effectiveFmt.toUpperCase()} format)`
+          : "";
       onNotice(
-        `Imported ${res.imported_count} case(s). Dataset v${res.dataset_version} (${res.total_case_count} total).`
+        `Imported ${res.imported_count} case(s)${autoNote}. Dataset v${res.dataset_version} (${res.total_case_count} total).`
       );
       await loadAll();
     } catch (err) {
@@ -215,15 +285,36 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
               value={importFmt}
               onChange={(e) => setImportFmt(e.target.value as "json" | "jsonl")}
             >
-              <option value="jsonl">JSONL</option>
-              <option value="json">JSON</option>
+              <option value="jsonl">JSONL (one object per line)</option>
+              <option value="json">JSON (array [...])</option>
             </select>
+            <button
+              type="button"
+              onClick={() => {
+                setImportFmt("jsonl");
+                setImportContent(SAMPLE_JSONL);
+              }}
+            >
+              Load JSONL Sample
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportFmt("json");
+                setImportContent(SAMPLE_JSON_ARRAY);
+              }}
+            >
+              Load JSON Sample
+            </button>
             {importDsId && (
               <button type="button" onClick={() => void handleExport(importDsId)}>
                 Export JSON
               </button>
             )}
           </div>
+          <small style={{ color: "var(--text-subtle)" }}>
+            Tip: <strong>JSONL</strong> accepts one JSON object per line. <strong>JSON</strong> requires an array <code>[&#123;...&#125;, &#123;...&#125;]</code>. Format is auto-detected on import.
+          </small>
           <textarea
             rows={3}
             value={importContent}

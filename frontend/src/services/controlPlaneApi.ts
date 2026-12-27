@@ -163,6 +163,184 @@ export function fetchProvidersHealth(
   return requestJson<{ providers: ProviderHealthItem[] }>(baseUrl, "/health/providers");
 }
 
+export interface AdminOverviewMetrics {
+  total_teams: number;
+  active_teams: number;
+  total_api_keys: number;
+  active_api_keys: number;
+  total_requests: number;
+  total_tokens: number;
+  total_spent_inr: string;
+  trace_count: number;
+  cache_hits: number;
+  cache_hit_rate_percent: number;
+  blocked_requests: number;
+  rate_limited_requests: number;
+  guardrail_events: number;
+}
+
+export interface AdminBudgetSummary {
+  id: string;
+  budget_amount: string;
+  spent_amount: string;
+  reserved_amount: string;
+  remaining_amount: string;
+  consumption_percent: string;
+  currency: string;
+  budget_period: string;
+  hard_limit_enabled: boolean;
+  period_start: string;
+  period_end: string;
+}
+
+export interface AdminTeamSummary {
+  id: string;
+  name: string;
+  slug: string;
+  status: "active" | "inactive";
+  routing_policy: RoutingStrategy | null;
+  created_at: string;
+  updated_at: string;
+  api_key_count: number;
+  active_key_count: number;
+  total_requests: number;
+  total_tokens: number;
+  total_spent_inr: string;
+  guardrail_events: number;
+  budget: AdminBudgetSummary | null;
+}
+
+export interface AdminTeamDetail {
+  team: TeamRecord;
+  api_keys: Array<{
+    id: string;
+    team_id: string;
+    name: string;
+    key_prefix: string;
+    status: "active" | "revoked";
+    role: string;
+    rpm_limit: number | null;
+    created_at: string;
+    last_used_at: string | null;
+  }>;
+  budget: AdminBudgetSummary | null;
+  usage: {
+    total_requests: number;
+    total_input_tokens: number;
+    total_output_tokens: number;
+    total_tokens: number;
+    total_spent_inr: string;
+  };
+  recent_usage: Array<{
+    id: string;
+    request_id: string;
+    provider: string;
+    model: string;
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    cost_inr: string;
+    request_status: string;
+    created_at: string;
+  }>;
+}
+
+export interface AdminAuditItem {
+  id: string;
+  team_id: string;
+  team_name: string;
+  request_id: string;
+  guardrail_type: string;
+  action: string;
+  rule_identifier: string;
+  detection_result: string;
+  created_at: string;
+}
+
+export interface AdminAuditResponse {
+  items: AdminAuditItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface AdminTraceItem {
+  id: string;
+  team_id: string;
+  team_name: string;
+  request_id: string;
+  requested_model: string;
+  actual_provider: string | null;
+  actual_model: string | null;
+  routing_strategy: string | null;
+  total_tokens: number | null;
+  cost_inr: string | null;
+  latency_ms: number;
+  cache_status: string;
+  cache_hit: boolean;
+  fallback: boolean;
+  status: string;
+  http_status_code: number;
+  error_code: string | null;
+  created_at: string;
+}
+
+export interface AdminTraceResponse {
+  items: AdminTraceItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+// Internal Admin Read Endpoints (development only; zero secrets/hashes)
+export function fetchAdminOverview(baseUrl: string): Promise<AdminOverviewMetrics> {
+  return requestJson<AdminOverviewMetrics>(baseUrl, "/internal/overview");
+}
+
+export function fetchAdminTeams(
+  baseUrl: string
+): Promise<{ teams: AdminTeamSummary[]; total: number }> {
+  return requestJson<{ teams: AdminTeamSummary[]; total: number }>(baseUrl, "/internal/teams");
+}
+
+export function fetchAdminTeamDetail(
+  baseUrl: string,
+  teamId: string
+): Promise<AdminTeamDetail> {
+  return requestJson<AdminTeamDetail>(
+    baseUrl,
+    `/internal/teams/${encodeURIComponent(teamId.trim())}`
+  );
+}
+
+export function fetchAdminAudits(
+  baseUrl: string,
+  options?: { teamId?: string; page?: number; pageSize?: number }
+): Promise<AdminAuditResponse> {
+  const params = new URLSearchParams({
+    page: String(options?.page ?? 1),
+    page_size: String(options?.pageSize ?? 20),
+  });
+  if (options?.teamId) params.set("team_id", options.teamId);
+  return requestJson<AdminAuditResponse>(baseUrl, `/internal/audits?${params.toString()}`);
+}
+
+export function fetchAdminTraces(
+  baseUrl: string,
+  options?: { teamId?: string; provider?: string; status?: string; page?: number; pageSize?: number }
+): Promise<AdminTraceResponse> {
+  const params = new URLSearchParams({
+    page: String(options?.page ?? 1),
+    page_size: String(options?.pageSize ?? 20),
+  });
+  if (options?.teamId) params.set("team_id", options.teamId);
+  if (options?.provider) params.set("provider", options.provider);
+  if (options?.status) params.set("status", options.status);
+  return requestJson<AdminTraceResponse>(baseUrl, `/internal/traces?${params.toString()}`);
+}
+
 // Internal Development-Only Control Plane Endpoints (ENVIRONMENT=development)
 export function createTeamInternal(
   baseUrl: string,

@@ -29,6 +29,10 @@ export interface RoutingHeaders {
   attempts: string | null;
   fallbackUsed: boolean;
   chaosTriggered: boolean;
+  cacheStatus?: string | null;
+  cacheSimilarity?: string | null;
+  piiRedacted?: boolean;
+  requestId?: string | null;
 }
 
 export interface ChatCompletionResult {
