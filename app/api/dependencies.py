@@ -166,7 +166,8 @@ def get_gateway_service(
 
 
 async def get_authenticated_context(
-    api_key_service: Annotated[ApiKeyService, Depends(get_api_key_service)],
+    db_manager: Annotated[DatabaseManager, Depends(get_db_manager)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> AuthenticatedContext:
     token = extract_bearer_token(authorization)
@@ -175,8 +176,12 @@ async def get_authenticated_context(
             "Missing or malformed Authorization header. Expected: Bearer <api_key>.",
             code="missing_api_key",
         )
-    api_key, team = await api_key_service.authenticate(token)
-    return AuthenticatedContext(team=team, api_key=api_key)
+    # Use a short-lived session instead of Depends(get_db_session) so StreamingResponse
+    # never holds a pooled DB connection open for the lifetime of an SSE stream.
+    async with db_manager.session_factory() as session:
+        api_key_service = ApiKeyService(session, pepper=settings.api_key_pepper)
+        api_key, team = await api_key_service.authenticate(token)
+        return AuthenticatedContext(team=team, api_key=api_key)
 
 
 async def require_admin_access(

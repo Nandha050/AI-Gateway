@@ -470,13 +470,36 @@ pytest -m live_groq
 RUN_LIVE_OPENAI=1 pytest -m live_openai
 ```
 
-## Known Limitations (Phase 1)
+## Production Deployment & Evaluator Reference
 
-By design, Phase 1 focuses strictly on the core gateway foundation and defers the following to future phases:
+See [DEPLOYMENT.md](DEPLOYMENT.md) for full Render + Neon + Upstash + Vercel setup instructions and [PERFORMANCE.md](PERFORMANCE.md) for benchmark methodology and full tables.
 
-- **Routing & resilience**: Model-to-provider selection is deterministic by model prefix/name. Intelligent routing (cost/latency/quality), automatic provider fallback, retries, and circuit breakers are not yet implemented.
-- **Usage controls**: Redis is wired for connectivity and readiness only. Per-team rate limiting, budgets, and token quotas are deferred.
-- **Caching & guardrails**: Semantic caching (embeddings/`pgvector`), PII redaction, and blocked-topic guardrails are not yet implemented.
-- **Observability & UI**: Asynchronous trace pipelines, prompt registries, evaluations, and admin dashboards are deferred.
-- **Authentication scope**: Only team-scoped Bearer API keys are supported; internal management endpoints are development-only rather than backed by full RBAC/SSO.
-- **Local Docker verification**: In environments without Docker Desktop running, container startup and live PostgreSQL/Redis integration must be verified on the target host.
+- **Backend (Render Docker Web Service):** `https://tomato-ai-gateway-pse1.onrender.com`
+- **Health / Readiness:** `GET /health` · `GET /health/ready` · `GET /health/providers`
+- **Refund Agent Health:** `GET /api/refund-agent/health` (gateway-only; zero direct provider SDK imports)
+- **Live Providers (`GET /api/eval/providers`):** `["gemini", "groq"]` (OpenAI adapter preserved; excluded while uncredited)
+- **Evaluator Hooks (`EVAL_API_ENABLED=true`, no admin key required):**
+  - `POST /api/eval/team` (optional `{"rpm", "budget_inr", "blocked_topics"}`) → `{"api_key": "tai_..."}`
+  - `GET /api/eval/providers` → `{"providers": [...]}`
+  - `POST /v1/chat/completions` (`Authorization: Bearer tai_...`, `stream: true`, `tools`, `X-Tomato-Chaos: fail-provider=<name>`, `"model": "auto"` or any unknown model name routes by team policy)
+- **Admin UI Security:** `/internal/*` routes are disabled (`404`) by default in production unless `ADMIN_API_ENABLED=true` and `ADMIN_API_KEY` is configured (sent via in-memory `X-Tomato-Admin-Key` header — never stored in `localStorage` or committed to Git).
+
+## Controlled Streaming Benchmark (`scripts/benchmark_streaming.py`)
+
+Measured inside Docker against real PostgreSQL 16 (`pgvector`) + Redis 7 (`provider_delay_ms=0.0`, `pool 5/5` matching Render free tier):
+
+| Metric | Before SSE Pool Fix (`20/30`) | After Fix (`5/5`, `c=50`) | Single Request (`5/5`, `c=1`) |
+|---|---:|---:|---:|
+| Success / Failed | `40 / 10` (`80.0%`) | **`50 / 0` (`100.0%`)** | `1 / 0` (`100.0%`) |
+| Wall Time | `66,476.27 ms` | **`3,456.55 ms`** | `109.60 ms` |
+| Throughput | `0.75 rps` | **`14.47 rps`** | `9.12 rps` |
+| p50 / p95 / p99 | `65,945.5` / `66,446.44` / `66,451.84 ms` | **`3,111.66` / `3,406.99` / `3,444.28 ms`** | `109.09 ms` |
+| Peak Python Heap | `17.66 MB` | **`11.89 MB`** | `8.02 MB` |
+
+*Note: Eliminating the held DB session during `StreamingResponse` fixed the `QueuePool` deadlock (**19.5× lower p95**, **100% completion**). Under 50-way burst on a single worker process, synchronous per-request PostgreSQL writes/commits keep p95 above the 50 ms target — see [PERFORMANCE.md](PERFORMANCE.md) for the breakdown and optimization path.*
+
+## Known Free-Tier Limitations
+
+- **Render Free Web Service:** Sleeps after ~15 minutes of inactivity (first request experiences cold-start delay). Separate background workers are not available on the free tier, so Render runs `TRACE_WORKER_EMBEDDED=true` inside the API lifespan (queued traces remain safely in Upstash Redis Streams during sleep and drain on wake-up).
+- **Upstash Redis Free Tier:** `TRACE_WORKER_BLOCK_MS=30000` (verified live in Phase 8C) reduces idle `XREADGROUP` polling from ~518K to ~86K commands/month (~17% of the 500K/mo free quota).
+- **OpenAI Provider:** Adapter preserved and mock-tested; live test opt-in (`RUN_LIVE_OPENAI=1`) while the account has no billing credits.

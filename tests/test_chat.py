@@ -277,13 +277,37 @@ async def test_gemini_streaming_returns_valid_sse_chunks(
     assert chunks[1]["usage"]["total_tokens"] == 6
 
 
-async def test_unsupported_model_returns_400(
+async def test_unknown_model_routes_by_team_policy(
     async_client: httpx.AsyncClient,
     test_settings: Settings,
     provider_registry: ProviderRegistry,
     team_and_key: tuple[dict[str, object], dict[str, object]],
 ) -> None:
-    provider_registry.register(OpenAIProvider(test_settings))
+    def openai_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-fallback",
+                "object": "chat.completion",
+                "created": 1730000000,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "routed by policy"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9},
+            },
+        )
+
+    provider_registry.register(
+        OpenAIProvider(
+            test_settings,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(openai_handler)),
+        )
+    )
     provider_registry.register(GeminiProvider(test_settings))
     _team, api_key = team_and_key
 
@@ -295,10 +319,9 @@ async def test_unsupported_model_returns_400(
             "messages": [{"role": "user", "content": "Hi"}],
         },
     )
-    assert response.status_code == 400
+    assert response.status_code == 200
     body = response.json()
-    assert body["error"]["code"] == "model_not_found"
-    assert body["error"]["param"] == "model"
+    assert body["choices"][0]["message"]["content"] == "routed by policy"
 
 
 async def test_provider_rate_limit_and_timeout_errors(

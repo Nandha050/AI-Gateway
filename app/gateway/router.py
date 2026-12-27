@@ -93,6 +93,42 @@ class GatewayRouter:
             return False
         return await self._circuit_breaker.is_available(provider_name)
 
+    async def _build_auto_plan(
+        self,
+        request: ChatCompletionRequest,
+        *,
+        strategy: RoutingStrategyBase,
+        in_tokens: int,
+        out_tokens: int,
+    ) -> RoutingPlan:
+        eligible: list[ModelSpec] = []
+        for spec in self._catalog.list_models():
+            if not self._matches_capabilities(spec, request, in_tokens):
+                continue
+            if not await self._is_provider_eligible(spec.provider):
+                continue
+            eligible.append(spec)
+
+        if not eligible:
+            raise NoEligibleProviderError(
+                "No configured, healthy provider supports the requested model capabilities."
+            )
+
+        ranked = strategy.rank(
+            eligible,
+            request,
+            estimated_input_tokens=in_tokens,
+            estimated_output_tokens=out_tokens,
+            latency_lookup=self._catalog.get_effective_latency_ms,
+        )
+        return RoutingPlan(
+            strategy_used=strategy.name,
+            candidates=ranked,
+            estimated_input_tokens=in_tokens,
+            estimated_output_tokens=out_tokens,
+            is_auto=True,
+        )
+
     async def build_plan(
         self,
         request: ChatCompletionRequest,
@@ -106,36 +142,23 @@ class GatewayRouter:
         strategy = self._strategies[strategy_name]
 
         if request.model.strip().lower() == AUTO_MODEL_NAME:
-            eligible: list[ModelSpec] = []
-            for spec in self._catalog.list_models():
-                if not self._matches_capabilities(spec, request, in_tokens):
-                    continue
-                if not await self._is_provider_eligible(spec.provider):
-                    continue
-                eligible.append(spec)
-
-            if not eligible:
-                raise NoEligibleProviderError(
-                    "No configured, healthy provider supports the requested model capabilities."
-                )
-
-            ranked = strategy.rank(
-                eligible,
+            return await self._build_auto_plan(
                 request,
-                estimated_input_tokens=in_tokens,
-                estimated_output_tokens=out_tokens,
-                latency_lookup=self._catalog.get_effective_latency_ms,
-            )
-            return RoutingPlan(
-                strategy_used=strategy.name,
-                candidates=ranked,
-                estimated_input_tokens=in_tokens,
-                estimated_output_tokens=out_tokens,
-                is_auto=True,
+                strategy=strategy,
+                in_tokens=in_tokens,
+                out_tokens=out_tokens,
             )
 
-        # Explicit model requested: resolve primary provider, preserve unsupported-model error.
-        primary_provider = self._registry.resolve_for_model(request.model)
+        # Explicit model requested; unknown model names fall back to team policy routing.
+        try:
+            primary_provider = self._registry.resolve_for_model(request.model)
+        except UnsupportedModelError:
+            return await self._build_auto_plan(
+                request,
+                strategy=strategy,
+                in_tokens=in_tokens,
+                out_tokens=out_tokens,
+            )
         primary_spec = self._catalog.get_model(
             primary_provider.metadata.name,
             request.model,
