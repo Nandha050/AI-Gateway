@@ -106,7 +106,7 @@ export function RateLimitsPage({ baseUrl, apiKey, onError, onNotice }: Props) {
 
       <section className="card">
         <div className="card-header">
-          <div className="toolbar">
+          <div className="toolbar" style={{ width: "100%" }}>
             <input
               type="search"
               placeholder="Search key name or prefix..."

@@ -161,25 +161,27 @@ export function AdminAuditPage({ baseUrl, onOpenTeam, onError }: Props) {
         ) : (
           <>
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table-compact">
                 <thead>
-                  <tr><th>Timestamp</th><th>Team</th><th>Request ID</th><th>Provider / Model</th><th>Cache</th><th>Tokens</th><th>Cost</th><th>Latency</th><th>Status</th></tr>
+                  <tr><th>Time</th><th>Team</th><th>Request ID</th><th>Provider / Model</th><th>Cache</th><th>Tok</th><th>Cost</th><th>ms</th><th>Status</th></tr>
                 </thead>
                 <tbody>
                   {traces.items.map((row) => (
                     <tr key={row.id}>
-                      <td className="muted" style={{ fontSize: 12 }}>{formatDate(row.created_at)}</td>
+                      <td className="muted" style={{ whiteSpace: "nowrap" }}>{new Date(row.created_at).toLocaleTimeString()}</td>
                       <td>
                         <button type="button" className="btn btn-sm" onClick={() => onOpenTeam(row.team_id)}>
                           {row.team_name}
                         </button>
                       </td>
-                      <td><code>{row.request_id}</code></td>
-                      <td>{row.actual_provider ?? "—"} / <code>{row.actual_model ?? row.requested_model}</code></td>
+                      <td><code title={row.request_id}>{row.request_id.slice(0, 14)}…</code></td>
+                      <td style={{ maxWidth: 190, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={`${row.actual_provider ?? "—"} / ${row.actual_model ?? row.requested_model}`}>
+                        {row.actual_provider ?? "—"} / <code>{row.actual_model ?? row.requested_model}</code>
+                      </td>
                       <td><Badge tone={row.cache_hit ? "ok" : "neutral"}>{row.cache_status}</Badge></td>
                       <td>{row.total_tokens ?? "—"}</td>
-                      <td>{formatInr(row.cost_inr)}</td>
-                      <td>{row.latency_ms.toFixed(0)} ms</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{formatInr(row.cost_inr)}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{row.latency_ms.toFixed(0)}</td>
                       <td><Badge tone={row.status === "success" ? "ok" : row.status === "blocked" ? "err" : "warn"}>{row.status}</Badge></td>
                     </tr>
                   ))}

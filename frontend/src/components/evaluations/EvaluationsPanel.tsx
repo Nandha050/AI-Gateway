@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   cancelEvalRun,
   createDataset,
@@ -20,6 +20,7 @@ import type {
   PromptItem,
   PromptVersionItem,
 } from "../../types/gateway";
+import { Badge, EmptyState, formatInr } from "../ui/Primitives";
 
 interface Props {
   baseUrl: string;
@@ -72,6 +73,8 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
   const [runs, setRuns] = useState<EvalRunItem[]>([]);
   const [report, setReport] = useState<EvalReportResponse | null>(null);
   const [results, setResults] = useState<EvalResultsResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const [dsName, setDsName] = useState("");
   const [importDsId, setImportDsId] = useState("");
@@ -88,16 +91,9 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
   const [concurrency, setConcurrency] = useState("2");
   const [spendLimit, setSpendLimit] = useState("10.00");
 
-  function ensureKey(): boolean {
-    if (!apiKey.trim()) {
-      onError("Enter a team API key (tai_...).");
-      return false;
-    }
-    return true;
-  }
-
-  async function loadAll() {
-    if (!ensureKey()) return;
+  const loadAll = useCallback(async () => {
+    if (!apiKey.trim()) return;
+    setLoading(true);
     onError(null);
     try {
       const [dsRes, prRes, runRes] = await Promise.all([
@@ -112,7 +108,21 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
       if (dsRes.items[0] && !runDsId) setRunDsId(dsRes.items[0].id);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to load evaluation data.");
+    } finally {
+      setLoading(false);
     }
+  }, [apiKey, baseUrl, importDsId, onError, runDsId]);
+
+  useEffect(() => {
+    if (apiKey.trim()) void loadAll();
+  }, [apiKey, loadAll]);
+
+  function ensureKey(): boolean {
+    if (!apiKey.trim()) {
+      onError("Enter a team API key (tai_...) in the top connection bar.");
+      return false;
+    }
+    return true;
   }
 
   async function handlePromptChange(promptId: string) {
@@ -131,15 +141,18 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
   async function handleCreateDataset(e: React.FormEvent) {
     e.preventDefault();
     if (!ensureKey() || !dsName.trim()) return;
+    setBusy(true);
     try {
-      const ds = await createDataset(baseUrl, apiKey, { name: dsName });
+      const ds = await createDataset(baseUrl, apiKey, { name: dsName.trim() });
       setDsName("");
       setImportDsId(ds.id);
       setRunDsId(ds.id);
-      onNotice(`Created dataset '${ds.name}'.`);
+      onNotice(`Created dataset "${ds.name}".`);
       await loadAll();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Dataset creation failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -163,35 +176,34 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
       setImportFmt(detected);
     }
 
-    // Client-side validation for crystal-clear errors before hitting the backend
     if (effectiveFmt === "json") {
       try {
         const parsed = JSON.parse(importContent);
         if (!Array.isArray(parsed) && typeof parsed !== "object") {
-          onError("JSON import must be a JSON array ([{...}, {...}]) or select JSONL for one object per line.");
+          onError("JSON import must be a JSON array ([{...}, {...}]) or select JSONL.");
           return;
         }
       } catch (parseErr) {
         onError(
-          `Invalid JSON syntax (${parseErr instanceof Error ? parseErr.message : "parse error"}). ` +
-            "For multiple objects on separate lines, switch the format dropdown to JSONL."
+          `Invalid JSON syntax (${parseErr instanceof Error ? parseErr.message : "parse error"}). For one object per line, switch format to JSONL.`
         );
         return;
       }
     }
 
+    setBusy(true);
     try {
       const res = await importDatasetCases(baseUrl, apiKey, importDsId, effectiveFmt, importContent);
       const autoNote =
-        detected && detected !== importFmt
-          ? ` (auto-detected ${effectiveFmt.toUpperCase()} format)`
-          : "";
+        detected && detected !== importFmt ? ` (auto-detected ${effectiveFmt.toUpperCase()})` : "";
       onNotice(
         `Imported ${res.imported_count} case(s)${autoNote}. Dataset v${res.dataset_version} (${res.total_case_count} total).`
       );
       await loadAll();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Dataset import failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -208,12 +220,13 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
   async function handleStartRun(e: React.FormEvent) {
     e.preventDefault();
     if (!ensureKey() || !runDsId || !runPromptId || selectedVersionIds.length === 0) {
-      onError("Select dataset, prompt, and at least one version.");
+      onError("Select a dataset, prompt, and at least one prompt version.");
       return;
     }
+    setBusy(true);
     try {
       const run = await createEvalRun(baseUrl, apiKey, {
-        name: runName,
+        name: runName.trim() || "Evaluation Run",
         dataset_id: runDsId,
         prompt_id: runPromptId,
         prompt_version_ids: selectedVersionIds,
@@ -222,10 +235,12 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
         max_concurrency: Number(concurrency) || 2,
         spending_limit_inr: Number(spendLimit) || 10,
       });
-      onNotice(`Started evaluation run '${run.run_name}' (${run.status}).`);
+      onNotice(`Started evaluation run "${run.run_name}" (${run.status}).`);
       await loadAll();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to start evaluation run.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -255,281 +270,272 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
   }
 
   return (
-    <section style={{ display: "grid", gap: "1rem" }}>
-      <button type="button" onClick={() => void loadAll()} style={{ width: "fit-content" }}>
-        Refresh Datasets & Evaluations
-      </button>
+    <div style={{ display: "grid", gap: 18 }}>
+      <div className="btn-row" style={{ justifyContent: "flex-end" }}>
+        <button type="button" className="btn" onClick={() => void loadAll()} disabled={loading}>
+          {loading ? "Refreshing..." : "Refresh Datasets & Runs"}
+        </button>
+      </div>
 
-      <div style={{ border: "1px solid #ddd", padding: "0.75rem", display: "grid", gap: "0.5rem" }}>
-        <strong>Datasets (Create / Import JSON or JSONL / Export)</strong>
-        <form onSubmit={(e) => void handleCreateDataset(e)} style={{ display: "flex", gap: "0.5rem" }}>
-          <input
-            placeholder="New dataset name"
-            value={dsName}
-            onChange={(e) => setDsName(e.target.value)}
-            required
-          />
-          <button type="submit">Create Dataset</button>
+      {/* 1. Datasets */}
+      <section className="card" style={{ display: "grid", gap: 14 }}>
+        <div>
+          <div className="section-step">Step 1</div>
+          <h2 className="card-title">Evaluation Datasets</h2>
+          <p className="card-subtitle">Create versioned datasets and import test cases in JSONL or JSON array format.</p>
+        </div>
+
+        <form onSubmit={(e) => void handleCreateDataset(e)} style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+          <label style={{ flex: 1, minWidth: 220 }}>
+            New Dataset Name
+            <input placeholder="e.g. Support Accuracy Set" value={dsName} onChange={(e) => setDsName(e.target.value)} required />
+          </label>
+          <button type="submit" className="btn btn-primary" disabled={busy || !apiKey.trim()}>
+            Create Dataset
+          </button>
         </form>
-        <form onSubmit={(e) => void handleImport(e)} style={{ display: "grid", gap: "0.5rem" }}>
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <select value={importDsId} onChange={(e) => setImportDsId(e.target.value)}>
-              <option value="">Select dataset...</option>
-              {datasets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} (v{d.dataset_version}, {d.case_count} cases)
-                </option>
-              ))}
-            </select>
-            <select
-              value={importFmt}
-              onChange={(e) => setImportFmt(e.target.value as "json" | "jsonl")}
-            >
-              <option value="jsonl">JSONL (one object per line)</option>
-              <option value="json">JSON (array [...])</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => {
-                setImportFmt("jsonl");
-                setImportContent(SAMPLE_JSONL);
-              }}
-            >
+
+        <form onSubmit={(e) => void handleImport(e)} style={{ display: "grid", gap: 10, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+          <div className="grid-2" style={{ gap: 10 }}>
+            <label>
+              Target Dataset
+              <select value={importDsId} onChange={(e) => setImportDsId(e.target.value)}>
+                <option value="">Select dataset...</option>
+                {datasets.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} (v{d.dataset_version}, {d.case_count} cases)
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Import Format
+              <select value={importFmt} onChange={(e) => setImportFmt(e.target.value as "json" | "jsonl")}>
+                <option value="jsonl">JSONL (one JSON object per line)</option>
+                <option value="json">JSON (array [...])</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            Test Cases Payload
+            <textarea
+              rows={4}
+              value={importContent}
+              onChange={(e) => setImportContent(e.target.value)}
+              style={{ fontFamily: "monospace" }}
+            />
+            <span className="field-hint">Format is auto-detected on submit (JSONL lines or JSON array).</span>
+          </label>
+          <div className="btn-row">
+            <button type="submit" className="btn btn-primary" disabled={busy || !apiKey.trim()}>
+              {busy ? "Importing..." : "Import Cases"}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => { setImportFmt("jsonl"); setImportContent(SAMPLE_JSONL); }}>
               Load JSONL Sample
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setImportFmt("json");
-                setImportContent(SAMPLE_JSON_ARRAY);
-              }}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => { setImportFmt("json"); setImportContent(SAMPLE_JSON_ARRAY); }}>
               Load JSON Sample
             </button>
             {importDsId && (
-              <button type="button" onClick={() => void handleExport(importDsId)}>
+              <button type="button" className="btn btn-sm" onClick={() => void handleExport(importDsId)}>
                 Export JSON
               </button>
             )}
           </div>
-          <small style={{ color: "var(--text-subtle)" }}>
-            Tip: <strong>JSONL</strong> accepts one JSON object per line. <strong>JSON</strong> requires an array <code>[&#123;...&#125;, &#123;...&#125;]</code>. Format is auto-detected on import.
-          </small>
-          <textarea
-            rows={3}
-            value={importContent}
-            onChange={(e) => setImportContent(e.target.value)}
-            style={{ width: "100%", fontFamily: "monospace" }}
-          />
-          <button type="submit" style={{ width: "fit-content" }}>
-            Import Cases
-          </button>
         </form>
-        {exportedText && (
-          <pre style={{ background: "#f7f7f7", padding: "0.5rem", maxHeight: 160, overflow: "auto" }}>
-            {exportedText}
-          </pre>
-        )}
-      </div>
 
-      <form
-        onSubmit={(e) => void handleStartRun(e)}
-        style={{ border: "1px solid #ddd", padding: "0.75rem", display: "grid", gap: "0.5rem" }}
-      >
-        <strong>Run Evaluation (via Central Gateway)</strong>
-        <input value={runName} onChange={(e) => setRunName(e.target.value)} placeholder="Run name" />
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
-          <select value={runDsId} onChange={(e) => setRunDsId(e.target.value)}>
-            <option value="">Select dataset...</option>
-            {datasets.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name} ({d.case_count} cases)
-              </option>
-            ))}
-          </select>
-          <select value={runPromptId} onChange={(e) => void handlePromptChange(e.target.value)}>
-            <option value="">Select prompt...</option>
-            {prompts.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+        {exportedText && <pre style={{ maxHeight: 160 }}>{exportedText}</pre>}
+      </section>
+
+      {/* 2. Run Configuration */}
+      <form onSubmit={(e) => void handleStartRun(e)} className="card" style={{ display: "grid", gap: 12 }}>
+        <div>
+          <div className="section-step">Step 2</div>
+          <h2 className="card-title">Evaluation Configuration</h2>
+          <p className="card-subtitle">Compare prompt versions and models through the central Tomato Gateway.</p>
+        </div>
+        <label>
+          Run Name
+          <input value={runName} onChange={(e) => setRunName(e.target.value)} placeholder="Prompt & Model Comparison" />
+        </label>
+        <div className="grid-2" style={{ gap: 12 }}>
+          <label>
+            Dataset
+            <select value={runDsId} onChange={(e) => setRunDsId(e.target.value)}>
+              <option value="">Select dataset...</option>
+              {datasets.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.case_count} cases)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Prompt
+            <select value={runPromptId} onChange={(e) => void handlePromptChange(e.target.value)}>
+              <option value="">Select prompt...</option>
+              {prompts.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </label>
         </div>
         {versions.length > 0 && (
-          <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
-            {versions.map((v) => (
-              <label key={v.id}>
-                <input
-                  type="checkbox"
-                  checked={selectedVersionIds.includes(v.id)}
-                  onChange={(e) =>
-                    setSelectedVersionIds((prev) =>
-                      e.target.checked ? [...prev, v.id] : prev.filter((id) => id !== v.id)
-                    )
-                  }
-                />{" "}
-                v{v.version_number} ({v.status})
-              </label>
-            ))}
+          <div>
+            <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Prompt Versions to Compare</div>
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+              {versions.map((v) => (
+                <label key={v.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedVersionIds.includes(v.id)}
+                    onChange={(e) =>
+                      setSelectedVersionIds((prev) =>
+                        e.target.checked ? [...prev, v.id] : prev.filter((id) => id !== v.id)
+                      )
+                    }
+                  />
+                  v{v.version_number} ({v.status})
+                </label>
+              ))}
+            </div>
           </div>
         )}
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 2fr 1fr 1fr", gap: "0.5rem" }}>
-          <input
-            value={modelsText}
-            onChange={(e) => setModelsText(e.target.value)}
-            placeholder="Models (comma-separated)"
-          />
-          <input
-            value={scorersText}
-            onChange={(e) => setScorersText(e.target.value)}
-            placeholder="Scorers"
-          />
-          <input
-            type="number"
-            min={1}
-            max={32}
-            value={concurrency}
-            onChange={(e) => setConcurrency(e.target.value)}
-            placeholder="Concurrency"
-          />
-          <input
-            value={spendLimit}
-            onChange={(e) => setSpendLimit(e.target.value)}
-            placeholder="Cap INR"
-          />
+        <div className="grid-2" style={{ gap: 12 }}>
+          <label>
+            Models (comma-separated)
+            <input value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="gemini-3.5-flash-lite, openai/gpt-oss-120b" />
+          </label>
+          <label>
+            Scorers (comma-separated)
+            <input value={scorersText} onChange={(e) => setScorersText(e.target.value)} placeholder="exact_match,contains_match" />
+          </label>
+          <label>
+            Max Concurrency
+            <input type="number" min={1} max={32} value={concurrency} onChange={(e) => setConcurrency(e.target.value)} />
+          </label>
+          <label>
+            Spending Cap (INR)
+            <input type="number" step="0.01" min="0" value={spendLimit} onChange={(e) => setSpendLimit(e.target.value)} />
+          </label>
         </div>
-        <button type="submit" style={{ width: "fit-content" }}>
-          Start Evaluation Run
-        </button>
+        <div>
+          <button type="submit" className="btn btn-primary" disabled={busy || !apiKey.trim()}>
+            {busy ? "Starting..." : "Start Evaluation Run"}
+          </button>
+        </div>
       </form>
 
-      {runs.length > 0 && (
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-          <thead>
-            <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-              <th>Run</th>
-              <th>Status</th>
-              <th>Progress</th>
-              <th>Failed</th>
-              <th>Cost (INR)</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {runs.map((r) => (
-              <tr key={r.id} style={{ borderBottom: "1px solid #eee" }}>
-                <td>{r.run_name}</td>
-                <td>{r.status}</td>
-                <td>
-                  {r.completed_cases}/{r.total_cases} ({r.progress_percentage}%)
-                </td>
-                <td>{r.failed_cases}</td>
-                <td>₹{r.total_cost_inr}</td>
-                <td style={{ display: "flex", gap: "0.25rem" }}>
-                  <button type="button" onClick={() => void handleViewReport(r.id)}>
-                    Report
-                  </button>
-                  {(r.status === "queued" || r.status === "running") && (
-                    <button type="button" onClick={() => void handleCancel(r.id)}>
-                      Cancel
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {report && (
-        <div style={{ border: "1px solid #ccc", padding: "1rem", display: "grid", gap: "0.75rem" }}>
-          <h3 style={{ margin: 0 }}>Report: {report.run.run_name}</h3>
-          <p style={{ margin: 0, color: "#555", fontSize: "0.85rem" }}>
-            Highest Accuracy: <strong>{report.winners.highest_accuracy ?? "—"}</strong> | Lowest
-            Latency: <strong>{report.winners.lowest_latency ?? "—"}</strong> | Lowest Cost:{" "}
-            <strong>{report.winners.lowest_cost ?? "—"}</strong> | Best Overall:{" "}
-            <strong>{report.winners.best_overall ?? "—"}</strong>
-          </p>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-                <th>Configuration</th>
-                <th>Quality</th>
-                <th>Exact</th>
-                <th>Contains</th>
-                <th>Avg / P95 ms</th>
-                <th>Tokens</th>
-                <th>Cost (INR)</th>
-                <th>Fail %</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.configurations.map((c) => (
-                <tr key={c.label} style={{ borderBottom: "1px solid #eee" }}>
-                  <td>{c.label}</td>
-                  <td>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
-                      <span>{c.quality_score ?? "—"}</span>
-                      {c.quality_score !== null && (
-                        <span
-                          style={{
-                            display: "inline-block",
-                            height: 8,
-                            width: Math.max(4, Math.round(c.quality_score * 60)),
-                            background: "#2d7d46",
-                            borderRadius: 3,
-                          }}
-                        />
+      {/* 3. Evaluation Runs */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <div className="section-step">Step 3</div>
+            <h2 className="card-title">Evaluation Runs</h2>
+          </div>
+        </div>
+        {runs.length === 0 ? (
+          <EmptyState title="No evaluation runs yet" description="Configure a run above to compare prompt versions and models." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>Run</th><th>Status</th><th>Progress</th><th>Failed</th><th>Cost</th><th>Actions</th></tr>
+              </thead>
+              <tbody>
+                {runs.map((r) => (
+                  <tr key={r.id}>
+                    <td style={{ fontWeight: 600 }}>{r.run_name}</td>
+                    <td><Badge tone={r.status === "completed" ? "ok" : r.status === "failed" ? "err" : "info"}>{r.status}</Badge></td>
+                    <td>{r.completed_cases}/{r.total_cases} ({r.progress_percentage}%)</td>
+                    <td>{r.failed_cases}</td>
+                    <td>{formatInr(r.total_cost_inr)}</td>
+                    <td className="btn-row">
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleViewReport(r.id)}>
+                        View Report
+                      </button>
+                      {(r.status === "queued" || r.status === "running") && (
+                        <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleCancel(r.id)}>
+                          Cancel
+                        </button>
                       )}
-                    </div>
-                  </td>
-                  <td>{c.exact_match_accuracy ?? "—"}</td>
-                  <td>{c.contains_match_score ?? "—"}</td>
-                  <td>
-                    {c.avg_latency_ms ?? "—"} / {c.p95_latency_ms ?? "—"}
-                  </td>
-                  <td>{c.total_tokens ?? "—"}</td>
-                  <td>₹{c.total_cost_inr}</td>
-                  <td>{c.failure_rate_percent ?? "—"}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* 4. Comparison Results */}
+      {report && (
+        <section className="card" style={{ display: "grid", gap: 14 }}>
+          <div className="card-header">
+            <div>
+              <div className="section-step">Step 4</div>
+              <h2 className="card-title">Comparison Report: {report.run.run_name}</h2>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => { setReport(null); setResults(null); }}>
+              Close Report
+            </button>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12.5 }}>
+            <Badge tone="ok">Best Overall: {report.winners.best_overall ?? "—"}</Badge>
+            <Badge tone="info">Highest Accuracy: {report.winners.highest_accuracy ?? "—"}</Badge>
+            <Badge tone="neutral">Lowest Latency: {report.winners.lowest_latency ?? "—"}</Badge>
+            <Badge tone="neutral">Lowest Cost: {report.winners.lowest_cost ?? "—"}</Badge>
+          </div>
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead>
+                <tr><th>Configuration</th><th>Quality</th><th>Exact</th><th>Contains</th><th>Avg / P95 ms</th><th>Tokens</th><th>Cost</th><th>Fail %</th></tr>
+              </thead>
+              <tbody>
+                {report.configurations.map((c) => (
+                  <tr key={c.label}>
+                    <td style={{ fontWeight: 600 }}>{c.label}</td>
+                    <td>{c.quality_score ?? "—"}</td>
+                    <td>{c.exact_match_accuracy ?? "—"}</td>
+                    <td>{c.contains_match_score ?? "—"}</td>
+                    <td>{c.avg_latency_ms ?? "—"} / {c.p95_latency_ms ?? "—"}</td>
+                    <td>{c.total_tokens ?? "—"}</td>
+                    <td>{formatInr(c.total_cost_inr)}</td>
+                    <td>{c.failure_rate_percent ?? "—"}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           {results && results.items.length > 0 && (
-            <>
-              <strong>Per-Case Results ({results.total})</strong>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
-                <thead>
-                  <tr style={{ textAlign: "left", borderBottom: "1px solid #ccc" }}>
-                    <th>Case</th>
-                    <th>Version</th>
-                    <th>Model</th>
-                    <th>Status</th>
-                    <th>Latency</th>
-                    <th>Output</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {results.items.map((item) => (
-                    <tr key={item.id} style={{ borderBottom: "1px solid #eee" }}>
-                      <td>#{item.case_number}</td>
-                      <td>v{item.prompt_version_number ?? "?"}</td>
-                      <td>{item.actual_model ?? item.requested_model}</td>
-                      <td>{item.status}</td>
-                      <td>{item.latency_ms ? `${item.latency_ms}ms` : "—"}</td>
-                      <td style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis" }}>
-                        {item.generated_output || item.error_message || "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
+            <div>
+              <h3 className="card-title" style={{ marginBottom: 8 }}>Per-Case Results ({results.total})</h3>
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr><th>Case</th><th>Version</th><th>Model</th><th>Status</th><th>Latency</th><th>Output</th></tr>
+                  </thead>
+                  <tbody>
+                    {results.items.map((item) => (
+                      <tr key={item.id}>
+                        <td>#{item.case_number}</td>
+                        <td>v{item.prompt_version_number ?? "?"}</td>
+                        <td><code>{item.actual_model ?? item.requested_model}</code></td>
+                        <td><Badge tone={item.status === "success" ? "ok" : "warn"}>{item.status}</Badge></td>
+                        <td>{item.latency_ms ? `${item.latency_ms}ms` : "—"}</td>
+                        <td style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {item.generated_output || item.error_message || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
-        </div>
+        </section>
       )}
-    </section>
+    </div>
   );
 }

@@ -19,6 +19,7 @@ import {
   type TraceListResponse,
   type WorkerHealthResponse,
 } from "../../services/observabilityService";
+import { Badge, Dialog, EmptyState, KpiCard, TableSkeleton, formatInr } from "../ui/Primitives";
 
 interface Props {
   baseUrl: string;
@@ -47,10 +48,7 @@ export function ObservabilityPanel({ baseUrl, apiKey, onError }: Props) {
   const [tracePage, setTracePage] = useState(1);
 
   const loadAll = useCallback(async () => {
-    if (!apiKey.trim()) {
-      onError("Enter a team API key (tai_...) to load observability metrics.");
-      return;
-    }
+    if (!apiKey.trim()) return;
     setLoading(true);
     onError(null);
     try {
@@ -86,10 +84,12 @@ export function ObservabilityPanel({ baseUrl, apiKey, onError }: Props) {
   }, [apiKey, baseUrl, filterProvider, filterReqId, filterStatus, hours, onError, tracePage]);
 
   useEffect(() => {
+    if (apiKey.trim()) void loadAll();
+  }, [apiKey, loadAll]);
+
+  useEffect(() => {
     if (!autoRefresh || !apiKey.trim()) return;
-    const timer = window.setInterval(() => {
-      void loadAll();
-    }, 30_000);
+    const timer = window.setInterval(() => void loadAll(), 30_000);
     return () => window.clearInterval(timer);
   }, [apiKey, autoRefresh, loadAll]);
 
@@ -104,191 +104,153 @@ export function ObservabilityPanel({ baseUrl, apiKey, onError }: Props) {
 
   const maxBucket = series?.series.reduce((m, b) => Math.max(m, b.total), 0) || 1;
 
+  if (!apiKey.trim()) {
+    return (
+      <div className="card">
+        <EmptyState
+          title="Team API key required for scoped observability"
+          description="Enter a team API key in the top bar (or browse cross-team traces inside Guardrail Audit → Request Traces)."
+        />
+      </div>
+    );
+  }
+
   return (
-    <section style={{ display: "grid", gap: "1rem" }}>
-      <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
-        <select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-          <option value={1}>Last 1 hour</option>
-          <option value={24}>Last 24 hours</option>
-          <option value={168}>Last 7 days</option>
-          <option value={720}>Last 30 days</option>
-        </select>
-        <button type="button" onClick={() => void loadAll()} disabled={loading}>
-          {loading ? "Refreshing..." : "Refresh Dashboard"}
-        </button>
-        <label style={{ fontSize: "0.9rem" }}>
-          <input
-            type="checkbox"
-            checked={autoRefresh}
-            onChange={(e) => setAutoRefresh(e.target.checked)}
-          />{" "}
+    <div style={{ display: "grid", gap: 18 }}>
+      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <div className="toolbar">
+          <select value={hours} onChange={(e) => setHours(Number(e.target.value))} style={{ width: 150 }}>
+            <option value={1}>Last 1 hour</option>
+            <option value={24}>Last 24 hours</option>
+            <option value={168}>Last 7 days</option>
+            <option value={720}>Last 30 days</option>
+          </select>
+          <button type="button" className="btn btn-primary" onClick={() => void loadAll()} disabled={loading}>
+            {loading ? "Refreshing..." : "Refresh Dashboard"}
+          </button>
+        </div>
+        <label>
+          <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
           Auto-refresh (30s)
         </label>
       </div>
 
       {overview && (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-            gap: "0.5rem",
-          }}
-        >
-          {[
-            ["Total Requests", String(overview.total_requests)],
-            ["Successful", String(overview.successful_requests)],
-            ["Error Rate", overview.error_rate_percent !== null ? `${overview.error_rate_percent}%` : "—"],
-            ["P50 Latency", overview.p50_latency_ms !== null ? `${overview.p50_latency_ms} ms` : "—"],
-            ["P95 Latency", overview.p95_latency_ms !== null ? `${overview.p95_latency_ms} ms` : "—"],
-            ["Total Spend", `₹${overview.total_cost_inr}`],
-            ["Total Tokens", overview.total_tokens !== null ? String(overview.total_tokens) : "—"],
-            [
-              "Cache Hit Rate",
-              overview.cache_hit_rate_percent !== null ? `${overview.cache_hit_rate_percent}%` : "—",
-            ],
-          ].map(([label, val]) => (
-            <div
-              key={label}
-              style={{ border: "1px solid #ddd", borderRadius: 6, padding: "0.6rem" }}
-            >
-              <div style={{ fontSize: "0.75rem", color: "#666" }}>{label}</div>
-              <div style={{ fontSize: "1.15rem", fontWeight: 600 }}>{val}</div>
-            </div>
-          ))}
+        <div className="kpi-grid">
+          <KpiCard label="Total Requests" value={overview.total_requests} hint={`${overview.successful_requests} succeeded`} />
+          <KpiCard label="Error Rate" value={overview.error_rate_percent !== null ? `${overview.error_rate_percent}%` : "—"} hint={`${overview.failed_requests} failed`} />
+          <KpiCard label="P50 / P95 Latency" value={`${overview.p50_latency_ms ?? "—"} / ${overview.p95_latency_ms ?? "—"} ms`} hint={latency?.avg_ttft_ms != null ? `TTFT avg: ${latency.avg_ttft_ms} ms` : "Linear percentile"} />
+          <KpiCard label="Total Spend" value={formatInr(overview.total_cost_inr)} hint={`Cache hit: ${overview.cache_hit_rate_percent ?? 0}%`} />
         </div>
       )}
 
       {workerHealth && (
-        <div style={{ border: "1px solid #ddd", borderRadius: 6, padding: "0.75rem", fontSize: "0.85rem" }}>
-          <strong>Trace Pipeline & Worker Health</strong> — Status:{" "}
-          <strong style={{ color: workerHealth.status === "healthy" ? "#1e7e34" : "#b45309" }}>
-            {workerHealth.status}
-          </strong>{" "}
-          | Workers: {workerHealth.active_worker_count} | Stream Length: {workerHealth.stream_length} | Pending:{" "}
-          {workerHealth.pending_messages} | DLQ: {workerHealth.dead_letter_count} | Published (API):{" "}
-          {workerHealth.publisher.published_count} | Dropped: {workerHealth.publisher.dropped_count}
-        </div>
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">Async Trace Pipeline &amp; Worker Health</h2>
+            <Badge tone={workerHealth.status === "healthy" ? "ok" : "warn"}>{workerHealth.status}</Badge>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 13 }}>
+            <span>Workers: <strong>{workerHealth.active_worker_count}</strong></span>
+            <span>Stream Length: <strong>{workerHealth.stream_length}</strong></span>
+            <span>Pending: <strong>{workerHealth.pending_messages}</strong></span>
+            <span>DLQ: <strong>{workerHealth.dead_letter_count}</strong></span>
+            <span>Published (API): <strong>{workerHealth.publisher.published_count}</strong></span>
+            <span>Dropped: <strong>{workerHealth.publisher.dropped_count}</strong></span>
+          </div>
+        </section>
       )}
 
       {series && series.series.length > 0 && (
-        <div style={{ border: "1px solid #ddd", borderRadius: 6, padding: "0.75rem" }}>
-          <strong>Request Volume</strong>{" "}
-          <span style={{ color: "#666", fontSize: "0.85rem" }}>
-            ({series.requests_per_minute} req/min, {series.requests_per_hour} req/hr)
-          </span>
-          <div style={{ display: "flex", gap: 4, alignItems: "flex-end", height: 70, marginTop: 8, overflowX: "auto" }}>
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Request Volume</h2>
+              <p className="card-subtitle">{series.requests_per_minute} req/min · {series.requests_per_hour} req/hr</p>
+            </div>
+          </div>
+          <div className="bar-chart">
             {series.series.map((b) => (
               <div
                 key={b.bucket}
+                className="bar-col"
                 title={`${b.bucket}: total=${b.total}, ok=${b.success}, fail=${b.failed}, blocked=${b.blocked}`}
                 style={{
-                  minWidth: 14,
-                  height: Math.max(4, Math.round((b.total / maxBucket) * 60)),
-                  background: b.failed > 0 ? "#c0392b" : "#2563eb",
-                  borderRadius: "2px 2px 0 0",
+                  height: Math.max(6, Math.round((b.total / maxBucket) * 76)),
+                  background: b.failed > 0 ? "var(--accent)" : "#2563eb",
                 }}
               />
             ))}
           </div>
-        </div>
-      )}
-
-      {latency && (
-        <div style={{ border: "1px solid #ddd", borderRadius: 6, padding: "0.75rem", fontSize: "0.85rem" }}>
-          <strong>Latency Percentiles</strong> ({latency.observation_count} observations): Avg{" "}
-          {latency.avg_latency_ms ?? "—"} ms | P50 {latency.p50_latency_ms ?? "—"} ms | P95{" "}
-          {latency.p95_latency_ms ?? "—"} ms | P99 {latency.p99_latency_ms ?? "—"} ms
-          {latency.avg_ttft_ms !== null && (
-            <> | Stream TTFT avg {latency.avg_ttft_ms} ms (P95 {latency.p95_ttft_ms ?? "—"} ms)</>
-          )}
-        </div>
+        </section>
       )}
 
       {cost && (
-        <div style={{ border: "1px solid #ddd", borderRadius: 6, padding: "0.75rem", fontSize: "0.85rem" }}>
-          <strong>Cost Analytics (INR — Phase 3 Ledger)</strong>: Total ₹{cost.total_cost_inr} | Eval Spend ₹
-          {cost.evaluation_cost_inr} | Estimated Cache Savings ₹{cost.estimated_cache_savings_inr}
-        </div>
+        <section className="card">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 13 }}>
+            <span><strong>Cost Ledger (INR):</strong> {formatInr(cost.total_cost_inr)}</span>
+            <span>Eval Spend: <strong>{formatInr(cost.evaluation_cost_inr)}</strong></span>
+            <span>Est. Cache Savings: <strong>{formatInr(cost.estimated_cache_savings_inr)}</strong></span>
+          </div>
+        </section>
       )}
 
       {providers.length > 0 && (
-        <div>
-          <strong>Provider Analytics</strong>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", marginTop: 4 }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-                <th>Provider</th>
-                <th>Requests</th>
-                <th>Success %</th>
-                <th>P95 ms</th>
-                <th>Retries</th>
-                <th>Fallbacks</th>
-                <th>Cost (INR)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {providers.map((p) => (
-                <tr key={p.provider} style={{ borderBottom: "1px solid #eee" }}>
-                  <td>{p.provider}</td>
-                  <td>{p.requests}</td>
-                  <td>{p.success_rate_percent ?? "—"}%</td>
-                  <td>{p.p95_latency_ms ?? "—"}</td>
-                  <td>{p.retry_count}</td>
-                  <td>{p.fallback_count}</td>
-                  <td>₹{p.total_cost_inr}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <section className="card">
+          <div className="card-header"><h2 className="card-title">Provider Analytics</h2></div>
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead><tr><th>Provider</th><th>Requests</th><th>Success %</th><th>P95 ms</th><th>Retries</th><th>Fallbacks</th><th>Cost</th></tr></thead>
+              <tbody>
+                {providers.map((p) => (
+                  <tr key={p.provider}>
+                    <td style={{ fontWeight: 600 }}>{p.provider}</td>
+                    <td>{p.requests}</td>
+                    <td>{p.success_rate_percent ?? "—"}%</td>
+                    <td>{p.p95_latency_ms ?? "—"}</td>
+                    <td>{p.retry_count}</td>
+                    <td>{p.fallback_count}</td>
+                    <td>{formatInr(p.total_cost_inr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
       {teams.length > 0 && (
-        <div>
-          <strong>Team Analytics</strong>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem", marginTop: 4 }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-                <th>Team</th>
-                <th>Requests</th>
-                <th>Error %</th>
-                <th>Cache Hit %</th>
-                <th>P95 ms</th>
-                <th>Tokens</th>
-                <th>Cost (INR)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {teams.map((t) => (
-                <tr key={t.team_id} style={{ borderBottom: "1px solid #eee" }}>
-                  <td>{t.team_name}</td>
-                  <td>{t.requests}</td>
-                  <td>{t.error_rate_percent ?? "—"}%</td>
-                  <td>{t.cache_hit_rate_percent ?? "—"}%</td>
-                  <td>{t.p95_latency_ms ?? "—"}</td>
-                  <td>{t.total_tokens}</td>
-                  <td>₹{t.total_cost_inr}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <section className="card">
+          <div className="card-header"><h2 className="card-title">Team Analytics</h2></div>
+          <div className="table-wrap">
+            <table className="table table-compact">
+              <thead><tr><th>Team</th><th>Requests</th><th>Error %</th><th>Cache Hit %</th><th>P95 ms</th><th>Tokens</th><th>Cost</th></tr></thead>
+              <tbody>
+                {teams.map((t) => (
+                  <tr key={t.team_id}>
+                    <td style={{ fontWeight: 600 }}>{t.team_name}</td>
+                    <td>{t.requests}</td>
+                    <td>{t.error_rate_percent ?? "—"}%</td>
+                    <td>{t.cache_hit_rate_percent ?? "—"}%</td>
+                    <td>{t.p95_latency_ms ?? "—"}</td>
+                    <td>{t.total_tokens}</td>
+                    <td>{formatInr(t.total_cost_inr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
-      <div style={{ display: "grid", gap: "0.5rem" }}>
-        <strong>Trace Explorer</strong>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-          <input
-            placeholder="Request ID"
-            value={filterReqId}
-            onChange={(e) => setFilterReqId(e.target.value)}
-          />
-          <input
-            placeholder="Provider (gemini/groq/cache)"
-            value={filterProvider}
-            onChange={(e) => setFilterProvider(e.target.value)}
-          />
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+      <section className="card" style={{ display: "grid", gap: 12 }}>
+        <div className="card-header">
+          <h2 className="card-title">Trace Explorer</h2>
+        </div>
+        <div className="toolbar">
+          <input type="text" placeholder="Request ID" value={filterReqId} onChange={(e) => setFilterReqId(e.target.value)} style={{ width: 180 }} />
+          <input type="text" placeholder="Provider (gemini/groq/cache)" value={filterProvider} onChange={(e) => setFilterProvider(e.target.value)} style={{ width: 200 }} />
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} style={{ width: 160 }}>
             <option value="">All statuses</option>
             <option value="success">success</option>
             <option value="error">error</option>
@@ -297,94 +259,86 @@ export function ObservabilityPanel({ baseUrl, apiKey, onError }: Props) {
             <option value="budget_exceeded">budget_exceeded</option>
             <option value="timeout">timeout</option>
           </select>
-          <button type="button" onClick={() => void loadAll()}>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => { setTracePage(1); void loadAll(); }}>
             Apply Filters
           </button>
         </div>
 
-        {traces && traces.items.length === 0 && <p>No traces found for the selected window.</p>}
-        {traces && traces.items.length > 0 && (
-          <>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
-              <thead>
-                <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-                  <th>Request ID</th>
-                  <th>Provider</th>
-                  <th>Model</th>
-                  <th>Tokens</th>
-                  <th>Cost</th>
-                  <th>Latency</th>
-                  <th>Cache</th>
-                  <th>Fallback</th>
-                  <th>Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {traces.items.map((t) => (
-                  <tr key={t.id} style={{ borderBottom: "1px solid #eee" }}>
-                    <td><code>{t.request_id.slice(0, 14)}</code></td>
-                    <td>{t.actual_provider ?? "—"}</td>
-                    <td>{t.actual_model ?? t.requested_model}</td>
-                    <td>{t.total_tokens ?? "—"}</td>
-                    <td>{t.cost_inr !== null ? `₹${t.cost_inr}` : "—"}</td>
-                    <td>{t.latency_ms} ms</td>
-                    <td>{t.cache_hit ? "HIT" : t.cache_status}</td>
-                    <td>{t.fallback ? "yes" : "no"}</td>
-                    <td>{t.status}</td>
-                    <td>
-                      <button type="button" onClick={() => void inspectTrace(t.trace_id)}>
-                        Inspect
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-              <button
-                type="button"
-                disabled={tracePage <= 1}
-                onClick={() => setTracePage((p) => Math.max(1, p - 1))}
-              >
-                Prev
-              </button>
-              <span>
-                Page {traces.page} of {traces.total_pages} ({traces.total} total)
-              </span>
-              <button
-                type="button"
-                disabled={tracePage >= traces.total_pages}
-                onClick={() => setTracePage((p) => p + 1)}
-              >
-                Next
-              </button>
-            </div>
-          </>
+        {loading && !traces ? (
+          <TableSkeleton rows={4} />
+        ) : traces && traces.items.length === 0 ? (
+          <EmptyState title="No traces found" description="No traces match your selected filters and time window." />
+        ) : (
+          traces && (
+            <>
+              <div className="table-wrap">
+                <table className="table table-compact">
+                  <thead>
+                    <tr><th>Request ID</th><th>Provider</th><th>Model</th><th>Tok</th><th>Cost</th><th>ms</th><th>Cache</th><th>FB</th><th>Status</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    {traces.items.map((t) => (
+                      <tr key={t.id}>
+                        <td><code title={t.request_id}>{t.request_id.slice(0, 12)}…</code></td>
+                        <td>{t.actual_provider ?? "—"}</td>
+                        <td style={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <code>{t.actual_model ?? t.requested_model}</code>
+                        </td>
+                        <td>{t.total_tokens ?? "—"}</td>
+                        <td>{formatInr(t.cost_inr)}</td>
+                        <td>{t.latency_ms.toFixed(0)}</td>
+                        <td><Badge tone={t.cache_hit ? "ok" : "neutral"}>{t.cache_hit ? "HIT" : t.cache_status}</Badge></td>
+                        <td>{t.fallback ? <Badge tone="warn">yes</Badge> : "no"}</td>
+                        <td><Badge tone={t.status === "success" ? "ok" : t.status === "blocked" ? "err" : "warn"}>{t.status}</Badge></td>
+                        <td>
+                          <button type="button" className="btn btn-sm" onClick={() => void inspectTrace(t.trace_id)}>
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="btn-row">
+                <button type="button" className="btn btn-sm" disabled={tracePage <= 1} onClick={() => setTracePage((p) => Math.max(1, p - 1))}>Prev</button>
+                <span style={{ fontSize: 12 }}>Page {traces.page} of {traces.total_pages} ({traces.total} total)</span>
+                <button type="button" className="btn btn-sm" disabled={tracePage >= traces.total_pages} onClick={() => setTracePage((p) => p + 1)}>Next</button>
+              </div>
+            </>
+          )
         )}
-      </div>
+      </section>
 
-      {selectedTrace && (
-        <div style={{ border: "1px solid #999", borderRadius: 6, padding: "0.75rem", fontSize: "0.85rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <strong>Trace Detail: <code>{selectedTrace.trace_id}</code></strong>
-            <button type="button" onClick={() => setSelectedTrace(null)}>Close</button>
+      <Dialog
+        open={selectedTrace !== null}
+        title={selectedTrace ? `Trace Detail — ${selectedTrace.request_id}` : "Trace Detail"}
+        onClose={() => setSelectedTrace(null)}
+      >
+        {selectedTrace && (
+          <div style={{ display: "grid", gap: 12, fontSize: 13 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <Badge tone="neutral">{selectedTrace.request_type}</Badge>
+              <Badge tone="info">strategy: {selectedTrace.routing_strategy ?? "—"}</Badge>
+              <Badge tone={selectedTrace.status === "success" ? "ok" : "err"}>HTTP {selectedTrace.http_status_code}</Badge>
+              <Badge tone="neutral">{selectedTrace.latency_ms.toFixed(0)} ms</Badge>
+            </div>
+            {selectedTrace.error_code && (
+              <div className="banner banner-err">Error code: <code>{selectedTrace.error_code}</code></div>
+            )}
+            <div>
+              <strong>Chronological Event Timeline</strong>
+              <ol style={{ margin: "8px 0 0", paddingLeft: 18, display: "grid", gap: 6 }}>
+                {selectedTrace.timeline.map((step, i) => (
+                  <li key={i}>
+                    <strong>{step.stage}:</strong> <span className="muted">{step.detail}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           </div>
-          <p style={{ margin: "0.4rem 0" }}>
-            Type: {selectedTrace.request_type} | Strategy: {selectedTrace.routing_strategy ?? "—"} | HTTP{" "}
-            {selectedTrace.http_status_code} | Latency: {selectedTrace.latency_ms} ms
-            {selectedTrace.error_code ? ` | Error: ${selectedTrace.error_code}` : ""}
-          </p>
-          <strong>Actual Event Timeline</strong>
-          <ul style={{ margin: "0.4rem 0", paddingLeft: "1.25rem" }}>
-            {selectedTrace.timeline.map((step, i) => (
-              <li key={i}>
-                <strong>{step.stage}</strong>: {step.detail}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </section>
+        )}
+      </Dialog>
+    </div>
   );
 }

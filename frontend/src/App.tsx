@@ -72,7 +72,7 @@ const NAV_GROUPS: Array<{ section: string; items: Array<{ id: RouteId; label: st
     items: [{ id: "dashboard", label: "Dashboard" }],
   },
   {
-    section: "Platform Management",
+    section: "Control Plane",
     items: [
       { id: "teams", label: "Teams" },
       { id: "api-keys", label: "API Keys" },
@@ -82,12 +82,17 @@ const NAV_GROUPS: Array<{ section: string; items: Array<{ id: RouteId; label: st
     ],
   },
   {
-    section: "Gateway & AI",
+    section: "Gateway",
     items: [
       { id: "tester", label: "Gateway Tester" },
       { id: "cache", label: "Semantic Cache" },
       { id: "guardrails", label: "Guardrails" },
       { id: "audit", label: "Guardrail Audit" },
+    ],
+  },
+  {
+    section: "AI Management",
+    items: [
       { id: "prompts", label: "Prompts" },
       { id: "evaluations", label: "Evaluations" },
     ],
@@ -104,7 +109,7 @@ const NAV_GROUPS: Array<{ section: string; items: Array<{ id: RouteId; label: st
     items: [{ id: "refund-agent", label: "Refund Agent" }],
   },
   {
-    section: "Documentation",
+    section: "Developer Resources",
     items: [{ id: "developer", label: "Developer Integration" }],
   },
 ];
@@ -735,6 +740,7 @@ export function App() {
                 <label>
                   Optional X-Tomato-Chaos header
                   <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" />
+                  <span className="field-hint">Simulates provider failure to test automatic fallback (requires TOMATO_CHAOS_ENABLED=true on backend).</span>
                 </label>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
                   <label><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream (SSE)</label>
@@ -875,10 +881,21 @@ export function App() {
                 </div>
               )}
               <section className="card">
-                <form onSubmit={handleSaveCacheConfig} style={{ display: "grid", gap: 10, maxWidth: 440 }}>
-                  <label><input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} /> Semantic Cache Enabled</label>
-                  <label>Similarity Threshold (0–1)<input type="number" step="0.01" min="0" max="1" value={cacheThreshold} onChange={(e) => setCacheThreshold(e.target.value)} /></label>
-                  <label>Default TTL (seconds)<input type="number" min="1" value={cacheTtl} onChange={(e) => setCacheTtl(e.target.value)} /></label>
+                <form onSubmit={handleSaveCacheConfig} style={{ display: "grid", gap: 12, maxWidth: 480 }}>
+                  <label>
+                    <input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} />
+                    Semantic Cache Enabled
+                  </label>
+                  <label>
+                    Similarity Threshold (0–1)
+                    <input type="number" step="0.01" min="0" max="1" value={cacheThreshold} onChange={(e) => setCacheThreshold(e.target.value)} />
+                    <span className="field-hint">Cosine similarity required for a cache HIT (default 0.92 — higher is stricter).</span>
+                  </label>
+                  <label>
+                    Default TTL (seconds)
+                    <input type="number" min="1" value={cacheTtl} onChange={(e) => setCacheTtl(e.target.value)} />
+                    <span className="field-hint">Entries expire automatically after this duration (e.g. 3600 = 1 hour).</span>
+                  </label>
                   <div><button type="submit" className="btn btn-primary" disabled={loading}>Save Cache Config</button></div>
                 </form>
                 {cacheConfig && (
@@ -923,17 +940,30 @@ export function App() {
               </div>
               {policy && (
                 <section className="card">
-                  <form onSubmit={handleSavePolicy} style={{ display: "grid", gap: 10, maxWidth: 540 }}>
+                  <form onSubmit={handleSavePolicy} style={{ display: "grid", gap: 16, maxWidth: 620 }}>
                     {(!policy.pii_detection_enabled || !policy.input_validation_enabled || !policy.output_validation_enabled) && (
                       <div className="banner banner-warn">Warning: one or more security guardrail protections are currently disabled.</div>
                     )}
-                    <label><input type="checkbox" checked={policy.pii_detection_enabled} onChange={(e) => setPolicy({ ...policy, pii_detection_enabled: e.target.checked })} /> PII Detection Enabled</label>
-                    <label>PII Action<select value={policy.pii_action} onChange={(e) => setPolicy({ ...policy, pii_action: e.target.value as "redact" | "block" })}><option value="redact">redact</option><option value="block">block</option></select></label>
-                    <label>Blocked Topics (one per line; prefix re: for regex)<textarea rows={4} value={topicsText} onChange={(e) => setTopicsText(e.target.value)} /></label>
-                    <label>Topic Filter Action<select value={policy.topic_filter_action} onChange={(e) => setPolicy({ ...policy, topic_filter_action: e.target.value as "block" | "log_only" })}><option value="block">block</option><option value="log_only">log_only</option></select></label>
-                    <label><input type="checkbox" checked={policy.input_validation_enabled} onChange={(e) => setPolicy({ ...policy, input_validation_enabled: e.target.checked })} /> Input Validation Enabled</label>
-                    <label><input type="checkbox" checked={policy.output_validation_enabled} onChange={(e) => setPolicy({ ...policy, output_validation_enabled: e.target.checked })} /> Output Validation Enabled</label>
-                    <label><input type="checkbox" checked={policy.json_repair_enabled} onChange={(e) => setPolicy({ ...policy, json_repair_enabled: e.target.checked })} /> JSON Repair Enabled (max 1 attempt)</label>
+                    <div className="sub-card" style={{ display: "grid", gap: 10 }}>
+                      <strong style={{ fontSize: 13 }}>PII Detection &amp; Redaction</strong>
+                      <span className="field-hint">Detects email addresses, phone numbers, Aadhaar (Verhoeff-validated), and PAN numbers before calling LLM providers.</span>
+                      <label><input type="checkbox" checked={policy.pii_detection_enabled} onChange={(e) => setPolicy({ ...policy, pii_detection_enabled: e.target.checked })} /> PII Detection Enabled</label>
+                      <label>PII Action<select value={policy.pii_action} onChange={(e) => setPolicy({ ...policy, pii_action: e.target.value as "redact" | "block" })}><option value="redact">redact — mask PII before sending to provider</option><option value="block">block — reject request with HTTP 400</option></select></label>
+                    </div>
+                    <div className="sub-card" style={{ display: "grid", gap: 10 }}>
+                      <strong style={{ fontSize: 13 }}>Blocked Topics</strong>
+                      <label>
+                        Topics List (one per line; prefix <code>re:</code> for regex)
+                        <textarea rows={4} value={topicsText} onChange={(e) => setTopicsText(e.target.value)} placeholder={"gambling\nre:\\binsider trading\\b"} />
+                      </label>
+                      <label>Topic Filter Action<select value={policy.topic_filter_action} onChange={(e) => setPolicy({ ...policy, topic_filter_action: e.target.value as "block" | "log_only" })}><option value="block">block — reject with HTTP 400</option><option value="log_only">log_only — audit without blocking</option></select></label>
+                    </div>
+                    <div className="sub-card" style={{ display: "grid", gap: 10 }}>
+                      <strong style={{ fontSize: 13 }}>Validation &amp; Automatic JSON Repair</strong>
+                      <label><input type="checkbox" checked={policy.input_validation_enabled} onChange={(e) => setPolicy({ ...policy, input_validation_enabled: e.target.checked })} /> Input Validation Enabled</label>
+                      <label><input type="checkbox" checked={policy.output_validation_enabled} onChange={(e) => setPolicy({ ...policy, output_validation_enabled: e.target.checked })} /> Output Validation Enabled (JSON / Schema)</label>
+                      <label><input type="checkbox" checked={policy.json_repair_enabled} onChange={(e) => setPolicy({ ...policy, json_repair_enabled: e.target.checked })} /> Automatic JSON Repair Enabled (max 1 retry attempt)</label>
+                    </div>
                     <div><button type="submit" className="btn btn-primary" disabled={loading}>Save Guardrail Policy</button></div>
                   </form>
                 </section>
@@ -972,25 +1002,49 @@ export function App() {
           )}
 
           {route === "prompts" && (
-            <div className="card legacy-panel-wrap">
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Prompt Registry</h1>
+                  <p>Manage team-isolated prompt templates, immutable versions, diffs, promotions, and rollbacks.</p>
+                </div>
+              </div>
               <PromptsPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
             </div>
           )}
 
           {route === "evaluations" && (
-            <div className="card legacy-panel-wrap">
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Evaluations</h1>
+                  <p>Compare prompt versions and models on versioned datasets using accuracy, latency, and cost.</p>
+                </div>
+              </div>
               <EvaluationsPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
             </div>
           )}
 
           {route === "observability" && (
-            <div className="card legacy-panel-wrap">
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Observability &amp; Tracing</h1>
+                  <p>Monitor the async Redis Streams trace pipeline, latency percentiles, provider metrics, and trace timelines.</p>
+                </div>
+              </div>
               <ObservabilityPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} />
             </div>
           )}
 
           {route === "refund-agent" && (
-            <div className="card legacy-panel-wrap">
+            <div style={{ display: "grid", gap: 18 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Refund Resolution Agent (M8)</h1>
+                  <p>Reference tool-calling application executing exclusively through the Tomato AI Gateway.</p>
+                </div>
+              </div>
               <RefundAgentPanel baseUrl={baseUrl} apiKey={apiKey} onError={setError} onNotice={setNotice} />
             </div>
           )}

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   comparePromptVersions,
   createPrompt,
@@ -15,6 +15,7 @@ import type {
   PromptVersionCompare,
   PromptVersionItem,
 } from "../../types/gateway";
+import { Badge, Dialog, EmptyState, TableSkeleton } from "../ui/Primitives";
 
 interface Props {
   baseUrl: string;
@@ -25,6 +26,8 @@ interface Props {
 
 export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [selected, setSelected] = useState<PromptItem | null>(null);
@@ -43,23 +46,35 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
   const [previewOut, setPreviewOut] = useState<string>("");
   const [execOut, setExecOut] = useState<string>("");
 
-  function ensureKey(): boolean {
-    if (!apiKey.trim()) {
-      onError("Enter a team API key (tai_...).");
-      return false;
-    }
-    return true;
-  }
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: "publish" | "rollback";
+    version: PromptVersionItem;
+  } | null>(null);
 
-  async function loadList() {
-    if (!ensureKey()) return;
+  const loadList = useCallback(async () => {
+    if (!apiKey.trim()) return;
+    setLoading(true);
     onError(null);
     try {
       const res = await fetchPrompts(baseUrl, apiKey, search, categoryFilter);
       setPrompts(res.items);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to load prompts.");
+    } finally {
+      setLoading(false);
     }
+  }, [apiKey, baseUrl, categoryFilter, onError, search]);
+
+  useEffect(() => {
+    if (apiKey.trim()) void loadList();
+  }, [apiKey, loadList]);
+
+  function ensureKey(): boolean {
+    if (!apiKey.trim()) {
+      onError("Enter a team API key (tai_...) in the top connection bar.");
+      return false;
+    }
+    return true;
   }
 
   async function selectPrompt(p: PromptItem) {
@@ -87,12 +102,13 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
   async function handleCreatePrompt(e: React.FormEvent) {
     e.preventDefault();
     if (!ensureKey() || !newName.trim()) return;
+    setBusy(true);
     onError(null);
     try {
       const created = await createPrompt(baseUrl, apiKey, {
-        name: newName,
-        category: newCategory,
-        description: newDesc,
+        name: newName.trim(),
+        category: newCategory.trim() || "custom",
+        description: newDesc.trim(),
         messages: [
           { role: "system", content: systemMsg },
           { role: "user", content: userMsg },
@@ -101,17 +117,20 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
       });
       setNewName("");
       setNewDesc("");
-      onNotice(`Created prompt '${created.slug}'.`);
+      onNotice(`Created prompt "${created.name}" (${created.slug}) with initial draft v1.`);
       await loadList();
       await selectPrompt(created);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Create prompt failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleSaveNewVersion(e: React.FormEvent) {
     e.preventDefault();
     if (!ensureKey() || !selected) return;
+    setBusy(true);
     onError(null);
     try {
       const v = await createPromptVersion(baseUrl, apiKey, selected.id, {
@@ -120,41 +139,40 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
           { role: "user", content: userMsg },
         ],
         variable_schema: [],
-        model_preferences: { default_model: modelPref },
+        model_preferences: { default_model: modelPref.trim() || "auto" },
         generation_config: { temperature: 0.2, max_tokens: 256 },
-        change_notes: notes,
+        change_notes: notes.trim() || "Updated draft",
       });
-      onNotice(`Saved draft v${v.version_number}.`);
+      onNotice(`Saved new draft version v${v.version_number}.`);
       await selectPrompt(selected);
       await loadList();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Save version failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handlePublish(v: PromptVersionItem) {
-    if (!ensureKey() || !selected) return;
+  async function handleConfirmedPromotion() {
+    if (!confirmAction || !selected) return;
+    setBusy(true);
     onError(null);
     try {
-      await publishPromptVersion(baseUrl, apiKey, selected.id, v.id);
-      onNotice(`Published v${v.version_number} as active version.`);
+      const v = confirmAction.version;
+      if (confirmAction.kind === "publish") {
+        await publishPromptVersion(baseUrl, apiKey, selected.id, v.id);
+        onNotice(`Published v${v.version_number} as the active prompt version.`);
+      } else {
+        await rollbackPromptVersion(baseUrl, apiKey, selected.id, v.id, "Admin UI rollback");
+        onNotice(`Rolled back active version to v${v.version_number}.`);
+      }
+      setConfirmAction(null);
       await loadList();
       await selectPrompt(selected);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Publish failed.");
-    }
-  }
-
-  async function handleRollback(v: PromptVersionItem) {
-    if (!ensureKey() || !selected) return;
-    onError(null);
-    try {
-      await rollbackPromptVersion(baseUrl, apiKey, selected.id, v.id, "UI rollback");
-      onNotice(`Rolled back active version to v${v.version_number}.`);
-      await loadList();
-      await selectPrompt(selected);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Rollback failed.");
+      onError(err instanceof Error ? err.message : "Promotion failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -182,12 +200,13 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
       const res = await previewPrompt(baseUrl, apiKey, selected.id, versionId, parsed);
       setPreviewOut(JSON.stringify(res.messages, null, 2));
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Preview failed.");
+      onError(err instanceof Error ? err.message : "Preview failed. Check Variables JSON.");
     }
   }
 
   async function handleExecute() {
     if (!ensureKey() || !selected) return;
+    setBusy(true);
     onError(null);
     setExecOut("");
     try {
@@ -197,209 +216,277 @@ export function PromptsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
         model: modelPref || "auto",
       });
       setExecOut(res.choices?.[0]?.message?.content ?? JSON.stringify(res, null, 2));
+      onNotice("Prompt executed through Tomato Gateway.");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Execute failed.");
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
-    <section style={{ display: "grid", gap: "1rem" }}>
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-        <input
-          placeholder="Search prompts..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <input
-          placeholder="Category filter"
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-        />
-        <button type="button" onClick={() => void loadList()}>
-          Refresh Prompts
-        </button>
-      </div>
-
-      <form
-        onSubmit={(e) => void handleCreatePrompt(e)}
-        style={{ border: "1px solid #ddd", padding: "0.75rem", display: "grid", gap: "0.5rem" }}
-      >
-        <strong>Create Prompt</strong>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr", gap: "0.5rem" }}>
-          <input
-            placeholder="Prompt name"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            required
-          />
-          <input
-            placeholder="Category"
-            value={newCategory}
-            onChange={(e) => setNewCategory(e.target.value)}
-          />
-          <input
-            placeholder="Description"
-            value={newDesc}
-            onChange={(e) => setNewDesc(e.target.value)}
-          />
+    <div style={{ display: "grid", gap: 18 }}>
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Create New Prompt</h2>
+            <p className="card-subtitle">Creates a team-scoped prompt record with an immutable initial draft (v1).</p>
+          </div>
         </div>
-        <button type="submit" style={{ width: "fit-content" }}>
-          Create Prompt + Initial Draft
-        </button>
-      </form>
+        <form onSubmit={(e) => void handleCreatePrompt(e)} style={{ display: "grid", gap: 12 }}>
+          <div className="grid-3" style={{ gap: 12 }}>
+            <label>
+              Prompt Name *
+              <input
+                placeholder="Customer Support Assistant"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Category
+              <input
+                placeholder="customer-support"
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value)}
+              />
+            </label>
+            <label>
+              Description (optional)
+              <input
+                placeholder="Handles customer inquiries politely"
+                value={newDesc}
+                onChange={(e) => setNewDesc(e.target.value)}
+              />
+            </label>
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary" disabled={busy || !apiKey.trim()}>
+              {busy ? "Creating..." : "Create Prompt + Initial Draft"}
+            </button>
+          </div>
+        </form>
+      </section>
 
-      {prompts.length > 0 && (
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-          <thead>
-            <tr style={{ textAlign: "left", borderBottom: "2px solid #ddd" }}>
-              <th>Name</th>
-              <th>Category</th>
-              <th>Active</th>
-              <th>Latest Draft</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {prompts.map((p) => (
-              <tr key={p.id} style={{ borderBottom: "1px solid #eee" }}>
-                <td>
-                  <strong>{p.name}</strong>
-                  <div style={{ color: "#666" }}>
-                    <code>{p.slug}</code>
-                  </div>
-                </td>
-                <td>{p.category}</td>
-                <td>{p.active_version_number ? `v${p.active_version_number}` : "—"}</td>
-                <td>{p.latest_draft_version_number ? `v${p.latest_draft_version_number}` : "—"}</td>
-                <td>
-                  <button type="button" onClick={() => void selectPrompt(p)}>
-                    Open Editor
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Team Prompt Library</h2>
+            <p className="card-subtitle">Search, filter, and open prompts for editing, previewing, or promotion.</p>
+          </div>
+          <div className="toolbar">
+            <input
+              type="search"
+              placeholder="Search name or slug..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <input
+              type="text"
+              placeholder="Category filter"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              style={{ width: 170 }}
+            />
+            <button type="button" className="btn" onClick={() => void loadList()} disabled={loading}>
+              {loading ? "Loading..." : "Refresh"}
+            </button>
+          </div>
+        </div>
+
+        {!apiKey.trim() ? (
+          <EmptyState title="Team API key required" description="Enter a team API key in the top bar to load this team's prompts." />
+        ) : loading ? (
+          <TableSkeleton rows={3} />
+        ) : prompts.length === 0 ? (
+          <EmptyState title="No prompts found" description="Create your first prompt above to start versioning and evaluating templates." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>Name / Slug</th><th>Category</th><th>Active Version</th><th>Latest Draft</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {prompts.map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{p.name}</div>
+                      <div className="muted" style={{ fontSize: 11.5 }}><code>{p.slug}</code></div>
+                    </td>
+                    <td><Badge tone="neutral">{p.category}</Badge></td>
+                    <td>{p.active_version_number ? <Badge tone="ok">v{p.active_version_number}</Badge> : <span className="muted">none</span>}</td>
+                    <td>{p.latest_draft_version_number ? <Badge tone="info">v{p.latest_draft_version_number}</Badge> : <span className="muted">—</span>}</td>
+                    <td>
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => void selectPrompt(p)}>
+                        Open Editor
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {selected && (
-        <div style={{ border: "1px solid #ccc", padding: "1rem", display: "grid", gap: "0.75rem" }}>
-          <h3 style={{ margin: 0 }}>
-            Editor: {selected.name} (<code>{selected.slug}</code>)
-          </h3>
-          <form onSubmit={(e) => void handleSaveNewVersion(e)} style={{ display: "grid", gap: "0.5rem" }}>
+        <section className="card" style={{ display: "grid", gap: 16 }}>
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Editor: {selected.name}</h2>
+              <p className="card-subtitle">
+                Slug: <code>{selected.slug}</code> · Active:{" "}
+                {selected.active_version_number ? `v${selected.active_version_number}` : "none"}
+              </p>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => setSelected(null)}>
+              Close Editor
+            </button>
+          </div>
+
+          <form onSubmit={(e) => void handleSaveNewVersion(e)} style={{ display: "grid", gap: 12 }}>
             <label>
               System Instructions
-              <textarea
-                rows={2}
-                value={systemMsg}
-                onChange={(e) => setSystemMsg(e.target.value)}
-                style={{ width: "100%" }}
-              />
+              <textarea rows={2} value={systemMsg} onChange={(e) => setSystemMsg(e.target.value)} />
             </label>
             <label>
-              User Template (<code>{"{{variable}}"}</code>)
-              <textarea
-                rows={3}
-                value={userMsg}
-                onChange={(e) => setUserMsg(e.target.value)}
-                style={{ width: "100%" }}
-              />
+              User Message Template
+              <textarea rows={3} value={userMsg} onChange={(e) => setUserMsg(e.target.value)} />
+              <span className="field-hint">Use double braces like <code>{"{{name}}"}</code> for template variables.</span>
             </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "0.5rem" }}>
-              <input
-                value={modelPref}
-                onChange={(e) => setModelPref(e.target.value)}
-                placeholder="Model (auto)"
-              />
-              <input
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Change notes"
-              />
+            <div className="grid-2" style={{ gap: 12 }}>
+              <label>
+                Model Preference
+                <input value={modelPref} onChange={(e) => setModelPref(e.target.value)} placeholder="auto" />
+              </label>
+              <label>
+                Version Change Notes
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Describe what changed" />
+              </label>
             </div>
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              <button type="submit">Save New Draft Version</button>
+            <div className="btn-row">
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                Save New Draft Version
+              </button>
               {versions.length >= 2 && (
-                <button type="button" onClick={() => void handleCompareLatest()}>
+                <button type="button" className="btn" onClick={() => void handleCompareLatest()}>
                   Diff Latest 2 Versions
                 </button>
               )}
             </div>
           </form>
 
-          <label>
-            Variables JSON (for Preview / Execute)
-            <textarea
-              rows={2}
-              value={varsJson}
-              onChange={(e) => setVarsJson(e.target.value)}
-              style={{ width: "100%", fontFamily: "monospace" }}
-            />
-          </label>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
-            {versions[0] && (
-              <button type="button" onClick={() => void handlePreview(versions[0].id)}>
-                Preview Rendered (v{versions[0].version_number})
+          <div className="sub-card" style={{ display: "grid", gap: 10 }}>
+            <label>
+              Variables JSON (for Preview &amp; Gateway Execution)
+              <textarea rows={2} value={varsJson} onChange={(e) => setVarsJson(e.target.value)} style={{ fontFamily: "monospace" }} />
+            </label>
+            <div className="btn-row">
+              {versions[0] && (
+                <button type="button" className="btn btn-sm" onClick={() => void handlePreview(versions[0].id)}>
+                  Preview Rendered (v{versions[0].version_number})
+                </button>
+              )}
+              <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void handleExecute()}>
+                {busy ? "Running..." : "Execute Active Published via Gateway"}
               </button>
+            </div>
+            {previewOut && (
+              <div>
+                <div className="muted" style={{ fontSize: 11.5, marginBottom: 4 }}>Rendered Messages Preview</div>
+                <pre>{previewOut}</pre>
+              </div>
             )}
-            <button type="button" onClick={() => void handleExecute()}>
-              Execute Active Published via Gateway
-            </button>
+            {execOut && (
+              <div>
+                <div className="muted" style={{ fontSize: 11.5, marginBottom: 4 }}>Gateway Response</div>
+                <pre style={{ background: "var(--ok-bg)", color: "var(--ok-fg)", borderColor: "transparent" }}>{execOut}</pre>
+              </div>
+            )}
           </div>
-          {previewOut && (
-            <pre style={{ background: "#f7f7f7", padding: "0.5rem", overflowX: "auto" }}>
-              {previewOut}
-            </pre>
-          )}
-          {execOut && (
-            <pre style={{ background: "#eef8f0", padding: "0.5rem", overflowX: "auto" }}>
-              {execOut}
-            </pre>
-          )}
 
-          <strong>Version History</strong>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid #ccc" }}>
-                <th>Version</th>
-                <th>Status</th>
-                <th>Notes</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {versions.map((v) => (
-                <tr key={v.id} style={{ borderBottom: "1px solid #eee" }}>
-                  <td>
-                    v{v.version_number} {selected.active_version_id === v.id ? "(ACTIVE)" : ""}
-                  </td>
-                  <td>{v.status}</td>
-                  <td>{v.change_notes}</td>
-                  <td style={{ display: "flex", gap: "0.25rem" }}>
-                    {v.status === "draft" && (
-                      <button type="button" onClick={() => void handlePublish(v)}>
-                        Publish
-                      </button>
-                    )}
-                    {v.status !== "draft" && selected.active_version_id !== v.id && (
-                      <button type="button" onClick={() => void handleRollback(v)}>
-                        Rollback
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div>
+            <h3 className="card-title" style={{ marginBottom: 8 }}>Version History</h3>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>Version</th><th>Status</th><th>Change Notes</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {versions.map((v) => {
+                    const isActive = selected.active_version_id === v.id;
+                    return (
+                      <tr key={v.id}>
+                        <td style={{ fontWeight: 600 }}>
+                          v{v.version_number} {isActive && <Badge tone="ok">ACTIVE</Badge>}
+                        </td>
+                        <td><Badge tone={v.status === "published" ? "ok" : "info"}>{v.status}</Badge></td>
+                        <td>{v.change_notes || "—"}</td>
+                        <td>
+                          {v.status === "draft" && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => setConfirmAction({ kind: "publish", version: v })}
+                            >
+                              Promote / Publish
+                            </button>
+                          )}
+                          {v.status !== "draft" && !isActive && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => setConfirmAction({ kind: "rollback", version: v })}
+                            >
+                              Rollback
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
 
           {diff && (
-            <pre style={{ background: "#fff8e8", padding: "0.5rem", overflowX: "auto" }}>
-              {`Diff v${diff.from_version_number} -> v${diff.to_version_number} (changed=${String(diff.content_changed)})\n${diff.unified_diff}`}
-            </pre>
+            <div>
+              <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
+                Diff v{diff.from_version_number} → v{diff.to_version_number} (changed: {String(diff.content_changed)})
+              </div>
+              <pre>{diff.unified_diff || "No textual differences."}</pre>
+            </div>
           )}
-        </div>
+        </section>
       )}
-    </section>
+
+      <Dialog
+        open={confirmAction !== null}
+        title={confirmAction?.kind === "publish" ? "Confirm Prompt Promotion" : "Confirm Rollback"}
+        onClose={() => setConfirmAction(null)}
+      >
+        {confirmAction && selected && (
+          <div style={{ display: "grid", gap: 12 }}>
+            <p style={{ margin: 0 }}>
+              Currently active: <strong>{selected.active_version_number ? `v${selected.active_version_number}` : "None"}</strong> → Will become active:{" "}
+              <strong>v{confirmAction.version.version_number}</strong>.
+            </p>
+            <div className="btn-row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => setConfirmAction(null)}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void handleConfirmedPromotion()}
+              >
+                {busy ? "Applying..." : confirmAction.kind === "publish" ? "Publish Version" : "Rollback Now"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+    </div>
   );
 }
