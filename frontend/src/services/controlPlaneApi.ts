@@ -111,6 +111,18 @@ export interface ModelPricingResponse {
   models: ModelPricingItem[];
 }
 
+// In-memory only: never persisted to localStorage, sessionStorage, or URLs.
+let _adminApiKey = "";
+
+export function setAdminApiKey(key: string): void {
+  _adminApiKey = key.trim();
+}
+
+export function getDefaultApiBaseUrl(): string {
+  const configured = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  return configured || "http://localhost:8000";
+}
+
 function url(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path}`;
 }
@@ -126,6 +138,9 @@ async function requestJson<T>(
   };
   if (options?.apiKey?.trim()) {
     headers.Authorization = `Bearer ${options.apiKey.trim()}`;
+  }
+  if (_adminApiKey && path.startsWith("/internal/")) {
+    headers["X-Tomato-Admin-Key"] = _adminApiKey;
   }
   const res = await fetch(url(baseUrl, path), { ...options?.init, headers });
   let data: unknown = null;

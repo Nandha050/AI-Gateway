@@ -154,5 +154,8 @@ class TraceWorker:
                     logger.warning("Trace worker cycle error: %s", exc)
                     await asyncio.sleep(1.0)
         finally:
-            await self._health.clear()
+            try:
+                await self._health.clear()
+            except Exception as exc:
+                logger.warning("Trace worker '%s' failed to clear health key: %s", self.worker_id, exc)
             logger.info("Trace worker '%s' stopped cleanly.", self.worker_id)

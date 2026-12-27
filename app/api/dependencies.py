@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+import hmac
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.semantic_cache import SemanticCacheService
 from app.core.config import Settings
-from app.core.errors import AuthenticationError
+from app.core.errors import AuthenticationError, ForbiddenError
 from app.core.redis import RedisManager
 from app.core.security import extract_bearer_token
 from app.database.connection import DatabaseManager
@@ -176,3 +177,36 @@ async def get_authenticated_context(
         )
     api_key, team = await api_key_service.authenticate(token)
     return AuthenticatedContext(team=team, api_key=api_key)
+
+
+async def require_admin_access(
+    request: Request,
+    x_tomato_admin_key: Annotated[str | None, Header(alias="X-Tomato-Admin-Key")] = None,
+) -> None:
+    """Protect /internal/* endpoints with optional constant-time admin key auth.
+
+    - In development with ADMIN_API_ENABLED=false, local dev access remains open.
+    - When ADMIN_API_ENABLED=true (or in non-development environments), a valid
+      X-Tomato-Admin-Key matching ADMIN_API_KEY is strictly required.
+    """
+    settings: Settings = request.app.state.settings
+    if settings.is_development and not settings.admin_api_enabled:
+        return
+    if not settings.admin_api_enabled or not settings.admin_api_key.strip():
+        raise ForbiddenError(
+            "Admin API is disabled in this environment.",
+            code="admin_api_disabled",
+        )
+    if not x_tomato_admin_key or not x_tomato_admin_key.strip():
+        raise AuthenticationError(
+            "Missing X-Tomato-Admin-Key header.",
+            code="missing_admin_key",
+        )
+    if not hmac.compare_digest(
+        x_tomato_admin_key.strip().encode("utf-8"),
+        settings.admin_api_key.strip().encode("utf-8"),
+    ):
+        raise AuthenticationError(
+            "Invalid admin API key.",
+            code="invalid_admin_key",
+        )

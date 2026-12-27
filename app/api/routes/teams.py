@@ -10,8 +10,13 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_api_key_service, get_db_session, get_team_service
-from app.core.errors import NotFoundError
+from app.api.dependencies import (
+    get_api_key_service,
+    get_db_session,
+    get_team_service,
+    require_admin_access,
+)
+from app.core.errors import ForbiddenError, NotFoundError
 from app.database.models import (
     ApiKey,
     ApiKeyStatus,
@@ -33,7 +38,11 @@ from app.schemas.team import (
 from app.services.api_key_service import ApiKeyService
 from app.services.team_service import TeamService
 
-router = APIRouter(prefix="/internal", tags=["Internal (Development Only)"])
+router = APIRouter(
+    prefix="/internal",
+    tags=["Internal (Admin / Development)"],
+    dependencies=[Depends(require_admin_access)],
+)
 
 _PCT_QUANT = Decimal("0.01")
 
@@ -474,8 +483,13 @@ class ChaosToggleRequest(BaseModel):
 
 @router.get("/chaos")
 async def get_chaos_status(request: Request) -> dict[str, Any]:
-    """Return runtime chaos-testing flag (development mode only)."""
+    """Return runtime chaos-testing flag (requires dev mode or TOMATO_CHAOS_ENABLED=true)."""
     settings = request.app.state.settings
+    if not settings.is_development and not settings.tomato_chaos_enabled:
+        raise ForbiddenError(
+            "Chaos testing controls are disabled in this environment.",
+            code="chaos_disabled",
+        )
     return {
         "chaos_enabled": bool(settings.tomato_chaos_enabled),
         "environment": settings.environment,
@@ -487,8 +501,13 @@ async def set_chaos_status(
     payload: ChaosToggleRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """Toggle TOMATO_CHAOS_ENABLED in memory for dev testing (never mounted in production)."""
+    """Toggle TOMATO_CHAOS_ENABLED in memory (dev only; blocked in prod unless pre-enabled)."""
     settings = request.app.state.settings
+    if not settings.is_development and not settings.tomato_chaos_enabled:
+        raise ForbiddenError(
+            "Chaos testing controls are disabled in this environment.",
+            code="chaos_disabled",
+        )
     settings.tomato_chaos_enabled = bool(payload.enabled)
     return {
         "chaos_enabled": bool(settings.tomato_chaos_enabled),

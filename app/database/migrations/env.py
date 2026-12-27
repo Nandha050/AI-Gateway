@@ -6,10 +6,11 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.database.connection import Base
+from app.database.db_url import prepare_async_database_url
 from app.database import models  # noqa: F401 - register models on metadata
 
 config = context.config
@@ -18,14 +19,13 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.database_url)
 
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
     """Run migrations in offline mode."""
-    url = config.get_main_option("sqlalchemy.url")
+    url, _connect_args = prepare_async_database_url(settings.database_url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -50,12 +50,12 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    """Run migrations in online async mode."""
-    connectable = async_engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    """Run migrations in online async mode without configparser % interpolation."""
+    clean_url, connect_args = prepare_async_database_url(settings.database_url)
+    engine_kwargs = {"poolclass": pool.NullPool}
+    if connect_args:
+        engine_kwargs["connect_args"] = connect_args
+    connectable = create_async_engine(clean_url, **engine_kwargs)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

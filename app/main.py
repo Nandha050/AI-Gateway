@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -63,6 +64,7 @@ from app.services.guardrail_audit_service import GuardrailAuditService
 from app.services.rate_limit_service import InMemoryRateLimitBackend, RateLimitService
 from app.services.token_usage_service import TokenUsageService
 from app.services.tool_call_service import ToolCallService
+from app.workers.trace_worker import TraceWorker
 
 logger = logging.getLogger(__name__)
 
@@ -264,8 +266,54 @@ def create_app(
         )
         app.state.refund_agent_service = resolved_refund_service
 
+        embedded_worker: TraceWorker | None = None
+        embedded_worker_task: asyncio.Task[None] | None = None
+        embedded_worker_redis: RedisManager | None = None
+
+        if (
+            resolved_settings.trace_worker_embedded
+            and resolved_settings.trace_stream_enabled
+            and db_ok
+            and owns_redis
+        ):
+            embedded_worker_redis = RedisManager(resolved_settings)
+            await embedded_worker_redis.connect(
+                socket_timeout=(resolved_settings.trace_worker_block_ms / 1000.0) + 10.0
+            )
+            worker_redis_ok, _worker_redis_err = await embedded_worker_redis.check_connectivity()
+            if worker_redis_ok:
+                embedded_worker = TraceWorker(
+                    settings=resolved_settings,
+                    db_manager=app.state.db_manager,
+                    redis_manager=embedded_worker_redis,
+                )
+
+                async def _supervise_embedded_worker(worker: TraceWorker) -> None:
+                    try:
+                        await worker.run_forever()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Embedded trace worker exited unexpectedly.")
+
+                embedded_worker_task = asyncio.create_task(
+                    _supervise_embedded_worker(embedded_worker),
+                    name="tomato-embedded-trace-worker",
+                )
+                logger.info(
+                    "Embedded trace worker started (block_ms=%d).",
+                    resolved_settings.trace_worker_block_ms,
+                )
+            else:
+                await embedded_worker_redis.close()
+                embedded_worker_redis = None
+                logger.warning("Embedded trace worker skipped: Redis unavailable.")
+
+        app.state.embedded_trace_worker = embedded_worker
+        app.state.embedded_trace_worker_task = embedded_worker_task
+
         logger.info(
-            "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s, refund_agent=%s, eval_api=%s)",
+            "Started %s v%s (env=%s, providers=%s, chaos=%s, cache=%s, emb=%s, refund_agent=%s, eval_api=%s, embedded_worker=%s, admin_api=%s)",
             resolved_settings.app_name,
             resolved_settings.app_version,
             resolved_settings.environment,
@@ -275,11 +323,26 @@ def create_app(
             resolved_embedding.model_name,
             resolved_settings.refund_agent_enabled,
             resolved_settings.eval_api_enabled,
+            embedded_worker_task is not None,
+            resolved_settings.admin_api_enabled,
         )
 
         try:
             yield
         finally:
+            if embedded_worker is not None:
+                embedded_worker.request_stop()
+            if embedded_worker_task is not None:
+                try:
+                    await asyncio.wait_for(embedded_worker_task, timeout=10.0)
+                except asyncio.TimeoutError:
+                    embedded_worker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await embedded_worker_task
+                except asyncio.CancelledError:
+                    pass
+            if embedded_worker_redis is not None:
+                await embedded_worker_redis.close()
             await resolved_eval_runner.shutdown()
             if owns_refund_gateway:
                 await resolved_refund_service.close()
@@ -312,6 +375,7 @@ def create_app(
                 "X-Tomato-Strategy",
                 "X-Tomato-Chaos",
                 "X-Tomato-Actor",
+                "X-Tomato-Admin-Key",
             ],
             expose_headers=[
                 "X-Tomato-Request-Id",
@@ -422,10 +486,14 @@ def create_app(
         app.include_router(eval_hooks.router)
         logger.info("Evaluator hook endpoints enabled (/api/eval/team, /api/eval/providers).")
 
-    if resolved_settings.is_development:
+    if resolved_settings.is_development or resolved_settings.admin_api_enabled:
         app.include_router(teams.router)
         app.include_router(providers.router)
-        logger.info("Internal development endpoints enabled (teams, API keys, providers).")
+        logger.info(
+            "Internal endpoints enabled (admin_api_enabled=%s, environment=%s).",
+            resolved_settings.admin_api_enabled,
+            resolved_settings.environment,
+        )
 
     return app
 

@@ -32,8 +32,8 @@ class Settings(BaseSettings):
         default="postgresql+asyncpg://postgres:postgres@localhost:5432/tomato_ai",
         alias="DATABASE_URL",
     )
-    db_pool_size: int = Field(default=10, ge=1, le=100, alias="DB_POOL_SIZE")
-    db_max_overflow: int = Field(default=20, ge=0, le=100, alias="DB_MAX_OVERFLOW")
+    db_pool_size: int = Field(default=5, ge=1, le=100, alias="DB_POOL_SIZE")
+    db_max_overflow: int = Field(default=5, ge=0, le=100, alias="DB_MAX_OVERFLOW")
 
     # Redis
     redis_url: str = Field(
@@ -267,10 +267,14 @@ class Settings(BaseSettings):
         alias="TRACE_WORKER_BATCH_SIZE",
     )
     trace_worker_block_ms: int = Field(
-        default=5000,
+        default=30_000,
         ge=100,
         le=60_000,
         alias="TRACE_WORKER_BLOCK_MS",
+    )
+    trace_worker_embedded: bool = Field(
+        default=False,
+        alias="TRACE_WORKER_EMBEDDED",
     )
     trace_worker_max_retries: int = Field(
         default=5,
@@ -331,21 +335,26 @@ class Settings(BaseSettings):
         alias="EVAL_API_ENABLED",
     )
 
-    # Security
+    # Security & Optional Admin API
     api_key_pepper: str = Field(default="", alias="API_KEY_PEPPER")
+    admin_api_enabled: bool = Field(default=False, alias="ADMIN_API_ENABLED")
+    admin_api_key: str = Field(default="", alias="ADMIN_API_KEY")
 
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
+        from app.database.db_url import normalize_async_database_url
+
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("DATABASE_URL must not be empty.")
+        normalized = normalize_async_database_url(cleaned)
         allowed = ("postgresql+asyncpg://", "sqlite+aiosqlite://")
-        if not cleaned.startswith(allowed):
+        if not normalized.startswith(allowed):
             raise ValueError(
-                f"DATABASE_URL must start with one of {allowed}."
+                f"DATABASE_URL must start with one of {allowed} (or postgresql:// / postgres://)."
             )
-        return cleaned
+        return normalized
 
     @field_validator("redis_url")
     @classmethod
@@ -376,6 +385,8 @@ class Settings(BaseSettings):
             raise ValueError("API_KEY_PEPPER must be set in production.")
         if self.environment == "production" and self.debug:
             raise ValueError("DEBUG must be false in production.")
+        if self.admin_api_enabled and not self.admin_api_key.strip():
+            raise ValueError("ADMIN_API_KEY must be set when ADMIN_API_ENABLED=true.")
         return self
 
     @property

@@ -16,6 +16,8 @@ import {
 } from "./services/gatewayApi";
 import {
   fetchChaosStatus,
+  getDefaultApiBaseUrl,
+  setAdminApiKey,
   setChaosStatus,
   type CreatedApiKeyRecord,
   type TeamRecord,
@@ -186,9 +188,11 @@ const SAMPLE_MULTIPLY_TOOL: ToolDefinition = {
 };
 
 export function App() {
-  const [baseUrl, setBaseUrl] = useState("http://localhost:8000");
-  // Security: API keys are kept strictly in React memory, never in localStorage/URLs.
+  const defaultBaseUrl = getDefaultApiBaseUrl();
+  const [baseUrl, setBaseUrl] = useState(defaultBaseUrl);
+  // Security: API & Admin keys are kept strictly in React memory, never in localStorage/URLs.
   const [apiKey, setApiKey] = useState("");
+  const [adminKey, setAdminKey] = useState("");
   const [teamKeys, setTeamKeys] = useState<Record<string, string>>({});
   const [initialHash] = useState(() => parseHash());
   const [route, setRoute] = useState<RouteId>(initialHash.route);
@@ -623,13 +627,13 @@ export function App() {
         </header>
 
         <div className="connection-bar">
-          <div className="connection-field" style={{ maxWidth: 300 }}>
+          <div className="connection-field" style={{ maxWidth: 280 }}>
             <label htmlFor="gw-url">Gateway Base URL</label>
             <input
               id="gw-url"
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://localhost:8000"
+              placeholder={defaultBaseUrl}
             />
           </div>
           <div className="connection-field">
@@ -640,6 +644,21 @@ export function App() {
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="tai_..."
+              autoComplete="off"
+            />
+          </div>
+          <div className="connection-field" style={{ maxWidth: 220 }}>
+            <label htmlFor="admin-key">Admin Key (optional, in-memory)</label>
+            <input
+              id="admin-key"
+              type="password"
+              value={adminKey}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAdminKey(next);
+                setAdminApiKey(next);
+              }}
+              placeholder="X-Tomato-Admin-Key"
               autoComplete="off"
             />
           </div>
