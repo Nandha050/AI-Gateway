@@ -472,17 +472,44 @@ RUN_LIVE_OPENAI=1 pytest -m live_openai
 
 ## Production Deployment & Evaluator Reference
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for full Render + Neon + Upstash + Vercel setup instructions and [PERFORMANCE.md](PERFORMANCE.md) for benchmark methodology and full tables.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system diagram, data model, and engineering trade-offs, [DEPLOYMENT.md](DEPLOYMENT.md) for Render + Neon + Upstash + Vercel setup, and [PERFORMANCE.md](PERFORMANCE.md) for benchmark methodology and full tables.
 
 - **Backend (Render Docker Web Service):** `https://tomato-ai-gateway-pse1.onrender.com`
 - **Health / Readiness:** `GET /health` · `GET /health/ready` · `GET /health/providers`
 - **Refund Agent Health:** `GET /api/refund-agent/health` (gateway-only; zero direct provider SDK imports)
 - **Live Providers (`GET /api/eval/providers`):** `["gemini", "groq"]` (OpenAI adapter preserved; excluded while uncredited)
-- **Evaluator Hooks (`EVAL_API_ENABLED=true`, no admin key required):**
+- **Required Evaluator Hooks (`EVAL_API_ENABLED=true`):**
   - `POST /api/eval/team` (optional `{"rpm", "budget_inr", "blocked_topics"}`) → `{"api_key": "tai_..."}`
   - `GET /api/eval/providers` → `{"providers": [...]}`
   - `POST /v1/chat/completions` (`Authorization: Bearer tai_...`, `stream: true`, `tools`, `X-Tomato-Chaos: fail-provider=<name>`, `"model": "auto"` or any unknown model name routes by team policy)
-- **Admin UI Security:** `/internal/*` routes are disabled (`404`) by default in production unless `ADMIN_API_ENABLED=true` and `ADMIN_API_KEY` is configured (sent via in-memory `X-Tomato-Admin-Key` header — never stored in `localStorage` or committed to Git).
+- **Exact Refund Agent Tool Names (M8):** `get_order`, `check_refund_policy`, `calculate_refund`, `process_refund`
+
+## Test Logins & Demo Access
+
+| Role | Access Method | What It Unlocks |
+|---|---|---|
+| **Admin / Jury (No login required for demo)** | Open the live Vercel URL directly | Dashboard, Teams (create named teams & generate/revoke `tai_...` keys), Routing Policies, Provider Health, Team-wise Audits & Traces |
+| **Team / Developer** | Click **`Demo Key`** in the top bar (calls `POST /api/eval/team`), or paste any `tai_...` key generated from **Teams** | Isolated per-team workspace: Gateway Tester (chat, SSE, tools, cache HIT), Semantic Cache, Guardrails, Guardrail Audit, Prompts, Evaluations, Cost & Usage, Budgets, Rate Limits, Observability, Refund Agent |
+| **Automated Evaluators** | Call `POST /api/eval/team` → use returned `Authorization: Bearer tai_...` | Full OpenAI-compatible gateway contract with strict per-team isolation |
+
+*(Security note: `/internal/*` admin routes are intentionally open for the public assignment/jury demo; every team/gateway endpoint remains strictly protected by `Authorization: Bearer tai_...` and isolated per `team_id`. Re-enable login/RBAC before real customer production workloads.)*
+
+## Feature Status Matrix
+
+| ID | Requirement | Status | Key Verification |
+|---|---|---|---|
+| **M1** | OpenAI-compatible Gateway (`stream: true`, `tools`, 2+ live providers, per-team API keys) | **Implemented & Live** | Verified with **Gemini** + **Groq** (`OpenAI` adapter preserved & mock-tested) |
+| **M2** | Routing (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header | **Implemented & Live** | Unknown model names & `model: "auto"` route by team policy; `X-Tomato-Chaos` verified |
+| **M3** | Per-team token & ₹ budgets, per-key RPM limits, clear `429`s | **Implemented & Live** | Atomic reserve/settle prevents concurrent overspend; Redis sliding-window RPM |
+| **M4** | Semantic cache (`pgvector`, configurable threshold & TTL, team-isolated, hit rate) | **Implemented & Live** | Supports **both non-streaming & SSE streaming** (`test_semantic_cache.py`: 4/4 passed) |
+| **M5** | Guardrails (phone, email, Aadhaar/Verhoeff, PAN redaction, blocked topics, JSON schema + 1 repair retry) | **Implemented & Live** | PII-free audit logs; `test_guardrails.py`: 6/6 passed |
+| **M6** | Prompt registry (versioned, variables, promote/rollback) & Evaluations (datasets, v1 vs v2 across models) | **Implemented & Live** | Safe `{{var}}` rendering, JSON/JSONL import, comparison reports |
+| **M7** | Async Observability (Redis Streams traces, worker, DLQ, p50/p95/p99, error rate, spend by team) | **Implemented & Live** | Upstash `rediss://` TLS + `XAUTOCLAIM` recovery verified live in Phase 8C |
+| **M8** | Refund Resolution Agent (`get_order`, `check_refund_policy`, `calculate_refund`, `process_refund`, mock orders) | **Implemented & Live** | Gateway-only HTTP client (0 provider SDK imports); idempotent `ORD101`–`ORD105` seed |
+| **G1** | Admin UI for teams, keys, budgets, policies, audits & traces | **Implemented & Live** | 16 responsive routes with dark/light mode |
+| **G2** | Load test: 50 concurrent streams, gateway overhead p95 < 50 ms | **Partially met** | **50/50 (100%)** completed after SSE pool fix (p95 `3,406.99 ms` on single worker; honest gap analysis in [PERFORMANCE.md](PERFORMANCE.md)) |
+| **G3** | Shadow traffic comparison | **Not implemented** | Deferred |
+| **Bonus** | MCP server, A/B routing, Hindi PII | **Not implemented** | Deferred |
 
 ## Controlled Streaming Benchmark (`scripts/benchmark_streaming.py`)
 
@@ -497,6 +524,19 @@ Measured inside Docker against real PostgreSQL 16 (`pgvector`) + Redis 7 (`provi
 | Peak Python Heap | `17.66 MB` | **`11.89 MB`** | `8.02 MB` |
 
 *Note: Eliminating the held DB session during `StreamingResponse` fixed the `QueuePool` deadlock (**19.5× lower p95**, **100% completion**). Under 50-way burst on a single worker process, synchronous per-request PostgreSQL writes/commits keep p95 above the 50 ms target — see [PERFORMANCE.md](PERFORMANCE.md) for the breakdown and optimization path.*
+
+## AI Usage Log
+
+This project was developed with AI-assisted engineering (Antigravity / Gemini coding assistant) under human architectural direction, review, and live verification:
+
+| Phase | How AI Assisted | Human Verification & Decisions |
+|---|---|---|
+| Phases 1–2 | Scaffolded FastAPI gateway, OpenAI/Gemini/Groq adapters, routing strategies, retry/fallback, circuit breaker, chaos header | Configured API keys, verified live Gemini & Groq completions and SSE failover in Postman |
+| Phases 3–4 | Built token/INR cost accounting, atomic budget reservation, Redis RPM limiter, `pgvector` semantic cache, and guardrails | Tested 80% budget alerts, 429 RPM isolation, team-isolated cache hits, and PII/topic blocks |
+| Phases 5–6 | Implemented Prompt Registry, Evaluation Engine, Redis Streams trace pipeline, standalone `trace-worker`, and analytics APIs | Verified prompt versioning/evals, DLQ poison-message recovery, and trace filtering |
+| Phase 7 | Implemented mock `orders` table, 4 deterministic refund tools, and gateway-only Refund Agent + `/api/eval/*` hooks | Verified end-to-end `ORD101`–`ORD105` workflows and evaluator hooks |
+| UI Refinement | Built React/TS Admin Control Plane (16 routes, team workspaces, dark mode, responsive layout, `Demo Key` UX) | Reviewed screenshots, caught eval/cache/audit UX bugs, requested open Admin demo mode |
+| Phase 8 | Fixed Dockerfile `$PORT`, Neon `asyncpg` SSL/URL normalization, Upstash 30 s polling, SSE `QueuePool` deadlock, streaming cache hits, and docs | Provisioned Neon/Upstash/Render/Vercel, executed Phase 8C live infra tests (`4/4` passed), approved each GitHub push |
 
 ## Known Free-Tier Limitations
 

@@ -486,14 +486,12 @@ def create_app(
         app.include_router(eval_hooks.router)
         logger.info("Evaluator hook endpoints enabled (/api/eval/team, /api/eval/providers).")
 
-    if resolved_settings.is_development or resolved_settings.admin_api_enabled:
-        app.include_router(teams.router)
-        app.include_router(providers.router)
-        logger.info(
-            "Internal endpoints enabled (admin_api_enabled=%s, environment=%s).",
-            resolved_settings.admin_api_enabled,
-            resolved_settings.environment,
-        )
+    app.include_router(teams.router)
+    app.include_router(providers.router)
+    logger.info(
+        "Admin control plane endpoints enabled (environment=%s).",
+        resolved_settings.environment,
+    )
 
     return app
 

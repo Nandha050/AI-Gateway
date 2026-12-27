@@ -114,7 +114,7 @@ def test_alembic_env_avoids_configparser_interpolation() -> None:
     assert "create_async_engine" in env_py
 
 
-async def test_admin_api_auth_in_production_and_chaos_guard() -> None:
+async def test_admin_control_plane_open_in_production_and_chaos_guard() -> None:
     settings = Settings(
         _env_file=None,
         ENVIRONMENT="production",
@@ -122,8 +122,6 @@ async def test_admin_api_auth_in_production_and_chaos_guard() -> None:
         API_KEY_PEPPER="test-pepper-123",
         DATABASE_URL="sqlite+aiosqlite:///:memory:",
         REDIS_URL="redis://localhost:6379/0",
-        ADMIN_API_ENABLED=True,
-        ADMIN_API_KEY="super-secret-admin-key",
         TOMATO_CHAOS_ENABLED=False,
         EVAL_API_ENABLED=True,
         TRACE_STREAM_ENABLED=False,
@@ -137,55 +135,36 @@ async def test_admin_api_auth_in_production_and_chaos_guard() -> None:
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            # Missing admin key -> 401
+            # Admin control plane works without X-Tomato-Admin-Key
             for path in ("/internal/overview", "/internal/teams", "/internal/providers", "/internal/audits", "/internal/traces"):
-                assert (await client.get(path)).status_code == 401
+                assert (await client.get(path)).status_code == 200
 
-            # Wrong admin key -> 401
-            bad_headers = {"X-Tomato-Admin-Key": "wrong-key"}
-            assert (await client.get("/internal/teams", headers=bad_headers)).status_code == 401
-            assert (await client.post("/internal/teams", json={"name": "Nope"}, headers=bad_headers)).status_code == 401
+            created_team = await client.post("/internal/teams", json={"name": "Open Demo Team"})
+            assert created_team.status_code == 201
+            team_id = created_team.json()["id"]
+            created_key = await client.post(
+                f"/internal/teams/{team_id}/api-keys",
+                json={"name": "team-key"},
+            )
+            assert created_key.status_code == 201
+            assert created_key.json()["api_key"].startswith("tai_")
 
-            # Valid admin key -> 200 / 201
-            ok_headers = {"X-Tomato-Admin-Key": "super-secret-admin-key"}
-            assert (await client.get("/internal/overview", headers=ok_headers)).status_code == 200
-            assert (await client.get("/internal/teams", headers=ok_headers)).status_code == 200
-            assert (await client.get("/internal/providers", headers=ok_headers)).status_code == 200
-            assert (await client.get("/internal/audits", headers=ok_headers)).status_code == 200
-            assert (await client.get("/internal/traces", headers=ok_headers)).status_code == 200
+            # Gateway endpoints STILL strictly require a valid Bearer tai_... team API key!
+            unauth_chat = await client.post(
+                "/v1/chat/completions",
+                json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert unauth_chat.status_code == 401
 
-            # Chaos controls blocked in production unless TOMATO_CHAOS_ENABLED=true
-            chaos_get = await client.get("/internal/chaos", headers=ok_headers)
-            assert chaos_get.status_code == 403
-            chaos_put = await client.put("/internal/chaos", json={"enabled": True}, headers=ok_headers)
-            assert chaos_put.status_code == 403
+            # Chaos controls remain blocked in production unless TOMATO_CHAOS_ENABLED=true
+            assert (await client.get("/internal/chaos")).status_code == 403
+            assert (await client.put("/internal/chaos", json={"enabled": True})).status_code == 403
 
-            # Evaluator endpoints stay independent of admin key
-            eval_providers = await client.get("/api/eval/providers")
-            assert eval_providers.status_code == 200
+            # Evaluator endpoints stay independent and working
+            assert (await client.get("/api/eval/providers")).status_code == 200
             eval_team = await client.post("/api/eval/team", json={"rpm": 30})
             assert eval_team.status_code == 200
             assert eval_team.json()["api_key"].startswith("tai_")
-
-
-async def test_admin_api_disabled_in_production_returns_404() -> None:
-    settings = Settings(
-        _env_file=None,
-        ENVIRONMENT="production",
-        DEBUG=False,
-        API_KEY_PEPPER="test-pepper-123",
-        DATABASE_URL="sqlite+aiosqlite:///:memory:",
-        REDIS_URL="redis://localhost:6379/0",
-        ADMIN_API_ENABLED=False,
-        TRACE_STREAM_ENABLED=False,
-    )
-    app = create_app(settings=settings)
-    async with app.router.lifespan_context(app):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            assert (await client.get("/internal/overview")).status_code == 404
-            assert (await client.get("/internal/teams")).status_code == 404
-            assert (await client.get("/internal/chaos")).status_code == 404
 
 
 async def test_embedded_trace_worker_lifecycle() -> None:
@@ -231,11 +210,11 @@ def test_refund_agent_has_no_direct_provider_sdk_imports() -> None:
                 assert not node.module.startswith(forbidden), f"{py_file}: {node.module}"
 
 
-def test_frontend_uses_vite_api_base_url_and_admin_key_header() -> None:
+def test_frontend_uses_vite_api_base_url_without_admin_key_gate() -> None:
     api_ts = (ROOT / "frontend" / "src" / "services" / "controlPlaneApi.ts").read_text(encoding="utf-8")
     app_tsx = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert "import.meta.env.VITE_API_BASE_URL" in api_ts
-    assert "X-Tomato-Admin-Key" in api_ts
+    assert "X-Tomato-Admin-Key" not in api_ts
     assert "localStorage." not in api_ts
     assert "sessionStorage." not in api_ts
     assert "getDefaultApiBaseUrl()" in app_tsx

@@ -14,7 +14,6 @@ from app.api.dependencies import (
     get_api_key_service,
     get_db_session,
     get_team_service,
-    require_admin_access,
 )
 from app.core.errors import ForbiddenError, NotFoundError
 from app.database.models import (
@@ -40,8 +39,7 @@ from app.services.team_service import TeamService
 
 router = APIRouter(
     prefix="/internal",
-    tags=["Internal (Admin / Development)"],
-    dependencies=[Depends(require_admin_access)],
+    tags=["Admin Control Plane"],
 )
 
 _PCT_QUANT = Decimal("0.01")

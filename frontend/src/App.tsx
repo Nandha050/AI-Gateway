@@ -18,7 +18,6 @@ import {
   createDemoTeamKey,
   fetchChaosStatus,
   getDefaultApiBaseUrl,
-  setAdminApiKey,
   setChaosStatus,
   type CreatedApiKeyRecord,
   type TeamRecord,
@@ -193,7 +192,6 @@ export function App() {
   const [baseUrl, setBaseUrl] = useState(defaultBaseUrl);
   // Security: API & Admin keys are kept strictly in React memory, never in localStorage/URLs.
   const [apiKey, setApiKey] = useState("");
-  const [adminKey, setAdminKey] = useState("");
   const [demoKeyLoading, setDemoKeyLoading] = useState(false);
   const [teamKeys, setTeamKeys] = useState<Record<string, string>>({});
   const [initialHash] = useState(() => parseHash());
@@ -665,24 +663,6 @@ export function App() {
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="tai_..."
-              autoComplete="off"
-            />
-          </div>
-          <div className="connection-field" style={{ maxWidth: 220 }}>
-            <label htmlFor="admin-key">Admin Key (optional, in-memory)</label>
-            <input
-              id="admin-key"
-              type="password"
-              value={adminKey}
-              onChange={(e) => {
-                const next = e.target.value;
-                setAdminKey(next);
-                setAdminApiKey(next);
-                if (next.trim() && error?.includes("X-Tomato-Admin-Key")) {
-                  setError(null);
-                }
-              }}
-              placeholder="X-Tomato-Admin-Key"
               autoComplete="off"
             />
           </div>

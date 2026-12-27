@@ -4,15 +4,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.api.dependencies import get_app_settings, get_provider_registry, require_admin_access
+from app.api.dependencies import get_app_settings, get_provider_registry
 from app.core.config import Settings
 from app.providers.registry import ProviderRegistry
 from app.schemas.provider import ProviderCapabilitiesResponse, ProviderCapability
 
 router = APIRouter(
     prefix="/internal",
-    tags=["Internal (Admin / Development)"],
-    dependencies=[Depends(require_admin_access)],
+    tags=["Admin Control Plane"],
 )
 
 

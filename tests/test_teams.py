@@ -70,7 +70,7 @@ async def test_raw_api_key_is_never_stored_in_database(
     assert len(stored.key_hash) == 64
 
 
-async def test_internal_routes_disabled_in_production(
+async def test_internal_routes_available_without_admin_key_in_production(
     db_manager: DatabaseManager,
 ) -> None:
     prod_settings = Settings(
@@ -89,8 +89,8 @@ async def test_internal_routes_disabled_in_production(
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            resp = await client.post("/internal/teams", json={"name": "Blocked"})
-    assert resp.status_code == 404
+            resp = await client.post("/internal/teams", json={"name": "Open Admin Team"})
+    assert resp.status_code == 201
 
 
 async def test_team_cascade_relationship(

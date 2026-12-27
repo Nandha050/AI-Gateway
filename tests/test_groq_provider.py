@@ -276,7 +276,7 @@ async def test_internal_providers_endpoint_hides_secrets(
     assert by_name["groq"]["streaming_supported"] is True
 
 
-async def test_internal_providers_endpoint_disabled_in_production(
+async def test_internal_providers_endpoint_available_in_production_without_secrets(
     db_manager: DatabaseManager,
 ) -> None:
     prod_settings = Settings(
@@ -285,6 +285,8 @@ async def test_internal_providers_endpoint_disabled_in_production(
         DATABASE_URL="sqlite+aiosqlite:///:memory:",
         REDIS_URL="redis://localhost:6379/0",
         API_KEY_PEPPER="strong-prod-pepper",
+        GROQ_API_KEY="gsk_superSecretDoNotExpose12345",
+        GROQ_MODEL="openai/gpt-oss-120b",
     )
     app = create_app(
         settings=prod_settings,
@@ -296,4 +298,5 @@ async def test_internal_providers_endpoint_disabled_in_production(
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             resp = await client.get("/internal/providers")
-    assert resp.status_code == 404
+    assert resp.status_code == 200
+    assert "gsk_superSecretDoNotExpose12345" not in resp.text
