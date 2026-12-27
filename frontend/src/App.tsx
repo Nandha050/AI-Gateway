@@ -15,6 +15,7 @@ import {
   updateCacheConfig,
 } from "./services/gatewayApi";
 import {
+  createDemoTeamKey,
   fetchChaosStatus,
   getDefaultApiBaseUrl,
   setAdminApiKey,
@@ -193,6 +194,7 @@ export function App() {
   // Security: API & Admin keys are kept strictly in React memory, never in localStorage/URLs.
   const [apiKey, setApiKey] = useState("");
   const [adminKey, setAdminKey] = useState("");
+  const [demoKeyLoading, setDemoKeyLoading] = useState(false);
   const [teamKeys, setTeamKeys] = useState<Record<string, string>>({});
   const [initialHash] = useState(() => parseHash());
   const [route, setRoute] = useState<RouteId>(initialHash.route);
@@ -424,6 +426,25 @@ export function App() {
     if (route === "cache") void loadCache();
     if (route === "guardrails") void loadGuardrails();
   }, [route, baseUrl, apiKey, loadUsage, loadCache, loadGuardrails]);
+
+  async function handleCreateDemoKey() {
+    setDemoKeyLoading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await createDemoTeamKey(baseUrl, { rpm: 30, budget_inr: 200 });
+      setApiKey(res.api_key);
+      setNotice("Created a sandboxed demo Team API Key (in-memory only). You can replace it with your own key anytime.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not create a demo key. Ensure EVAL_API_ENABLED=true on the backend."
+      );
+    } finally {
+      setDemoKeyLoading(false);
+    }
+  }
 
   async function handleToggleChaos(nextEnabled: boolean) {
     setChaosToggling(true);
@@ -657,12 +678,24 @@ export function App() {
                 const next = e.target.value;
                 setAdminKey(next);
                 setAdminApiKey(next);
+                if (next.trim() && error?.includes("X-Tomato-Admin-Key")) {
+                  setError(null);
+                }
               }}
               placeholder="X-Tomato-Admin-Key"
               autoComplete="off"
             />
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, height: 34 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCreateDemoKey()}
+              disabled={demoKeyLoading}
+              title="Creates a real sandboxed team API key via POST /api/eval/team (in-memory only)"
+            >
+              {demoKeyLoading ? "Creating..." : "Demo Key"}
+            </button>
             <Badge tone={apiKey.trim() ? "ok" : "neutral"}>
               {apiKey.trim() ? "Key loaded" : "No key"}
             </Badge>
@@ -845,7 +878,7 @@ export function App() {
                     /> Include sample multiply tool
                   </label>
                   <span className="muted" style={{ fontSize: 12 }}>
-                    Note: Streaming and tool-calling requests always bypass semantic cache.
+                    Note: SSE streaming supports semantic cache HITs. Tool-calling and PII requests always bypass semantic cache.
                   </span>
                 </div>
                 <label>

@@ -41,9 +41,13 @@ from app.guardrails.guardrail_engine import (
 from app.guardrails.json_repair import build_json_repair_request
 from app.providers.registry import ProviderRegistry
 from app.schemas.chat import (
+    ChatCompletionChoice,
     ChatCompletionChunk,
+    ChatCompletionChunkChoice,
+    ChatCompletionDelta,
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatCompletionResponseMessage,
     UsageInfo,
 )
 from app.services.budget_service import BudgetService, ReservationHandle
@@ -972,6 +976,7 @@ class GatewayOrchestrator:
         started_at = datetime.now(timezone.utc)
         policy = await self._load_guardrail_policy(team.id)
         audit_events: list[AuditEventDraft] = []
+        had_pii = False
         pii_redacted = False
         working_request = request
 
@@ -987,6 +992,7 @@ class GatewayOrchestrator:
                 )
                 raise blocked.error
             working_request = guard_in.sanitized_request
+            had_pii = guard_in.had_pii
             pii_redacted = guard_in.pii_redacted
             audit_events.extend(guard_in.audit_events)
             await self._record_audit_events(
@@ -994,6 +1000,111 @@ class GatewayOrchestrator:
             )
         else:
             self._tool_call_service.validate_tool_definitions(working_request.tools)
+
+        # Semantic cache lookup for streaming requests (after input guardrails; preserves team isolation & safety rules).
+        lookup_outcome = CacheLookupOutcome(status="bypass")
+        if self._semantic_cache is not None and self._db_manager is not None:
+            async with self._db_manager.session_factory() as session:
+                lookup_outcome = await self._semantic_cache.lookup(
+                    session,
+                    team_id=team.id,
+                    request_id=request_id,
+                    request=working_request,
+                    had_pii=had_pii,
+                    blocked=False,
+                )
+
+        if lookup_outcome.status == "hit" and lookup_outcome.match is not None:
+            match = lookup_outcome.match
+            cached_resp = ChatCompletionResponse.model_validate(match.response_data)
+            cached_text = (
+                (cached_resp.choices[0].message.content or "")
+                if cached_resp.choices
+                else ""
+            )
+            trace = ExecutionTrace(
+                strategy="cache",
+                is_auto=False,
+                request_id=request_id,
+                selected_provider="cache",
+                selected_model=match.model,
+                cache_status="HIT",
+                cache_similarity=match.similarity,
+                pii_redacted=pii_redacted,
+                actual_cost_inr=Decimal("0"),
+                prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
+                evaluation_run_id=evaluation_run_id,
+            )
+            await self._finalize_accounting(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request=working_request,
+                trace=trace,
+                reservation=None,
+                request_status="cache_hit",
+                is_streaming=True,
+                actual_usage=None,
+                output_text="",
+                usage_source=usage_source,
+                evaluation_run_id=evaluation_run_id,
+                prompt_version_id=prompt_version_id,
+            )
+            await self._emit_trace(
+                request_id=request_id,
+                team_id=team.id,
+                api_key_id=api_key_id,
+                request_type="chat_stream",
+                requested_model=request.model,
+                started_at=started_at,
+                status="success",
+                http_status_code=200,
+                execution_trace=trace,
+                input_tokens=0,
+                output_tokens=0,
+                total_tokens=0,
+                cost_inr=Decimal("0"),
+                guardrail_events=audit_events,
+                prompt_id=prompt_id,
+                prompt_version_id=prompt_version_id,
+                evaluation_run_id=evaluation_run_id,
+            )
+
+            async def _cached_sse_events() -> AsyncIterator[str]:
+                created_ts = int(time.time())
+                content_chunk = ChatCompletionChunk(
+                    id=cached_resp.id,
+                    created=created_ts,
+                    model=match.model,
+                    choices=[
+                        ChatCompletionChunkChoice(
+                            index=0,
+                            delta=ChatCompletionDelta(
+                                role="assistant",
+                                content=cached_text,
+                            ),
+                            finish_reason=None,
+                        )
+                    ],
+                )
+                yield f"data: {content_chunk.model_dump_json(exclude_none=True)}\n\n"
+                stop_chunk = ChatCompletionChunk(
+                    id=cached_resp.id,
+                    created=created_ts,
+                    model=match.model,
+                    choices=[
+                        ChatCompletionChunkChoice(
+                            index=0,
+                            delta=ChatCompletionDelta(),
+                            finish_reason="stop",
+                        )
+                    ],
+                    usage=UsageInfo(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+                )
+                yield f"data: {stop_chunk.model_dump_json(exclude_none=True)}\n\n"
+                yield "data: [DONE]\n\n"
+
+            return _cached_sse_events(), trace
 
         chaos = self._parse_chaos(chaos_header)
         plan = await self._router.build_plan(
@@ -1005,7 +1116,7 @@ class GatewayOrchestrator:
             strategy=plan.strategy_used,
             is_auto=plan.is_auto,
             request_id=request_id,
-            cache_status="BYPASS",
+            cache_status=lookup_outcome.status.upper(),
             pii_redacted=pii_redacted,
             prompt_version_id=str(prompt_version_id) if prompt_version_id else None,
             evaluation_run_id=evaluation_run_id,
@@ -1139,17 +1250,20 @@ class GatewayOrchestrator:
                 completed_cleanly = False
                 final_status = "error"
                 output_parts: list[str] = []
+                saw_tool_calls = False
                 last_usage: UsageInfo | None = None
                 ttft_ms: float | None = None
                 stream_error_code: str | None = None
 
                 def _capture(chunk: ChatCompletionChunk) -> None:
-                    nonlocal last_usage, ttft_ms
+                    nonlocal last_usage, ttft_ms, saw_tool_calls
                     if ttft_ms is None:
                         ttft_ms = round((time.monotonic() - _started) * 1000.0, 2)
                     for choice in chunk.choices:
                         if choice.delta.content:
                             output_parts.append(choice.delta.content)
+                        if choice.delta.tool_calls:
+                            saw_tool_calls = True
                     if chunk.usage is not None and (
                         chunk.usage.prompt_tokens > 0
                         or chunk.usage.completion_tokens > 0
@@ -1210,6 +1324,7 @@ class GatewayOrchestrator:
                     await _safe_aclose(_iter)
                     if not completed_cleanly and is_probe:
                         await self._circuit_breaker.release_half_open_probe(_spec_provider)
+                    stream_text = "".join(output_parts)
                     stream_cost = await self._finalize_accounting(
                         request_id=request_id,
                         team_id=team.id,
@@ -1220,11 +1335,49 @@ class GatewayOrchestrator:
                         request_status=final_status,
                         is_streaming=True,
                         actual_usage=last_usage,
-                        output_text="".join(output_parts),
+                        output_text=stream_text,
                         usage_source=usage_source,
                         evaluation_run_id=evaluation_run_id,
                         prompt_version_id=prompt_version_id,
                     )
+                    if (
+                        completed_cleanly
+                        and not saw_tool_calls
+                        and stream_text
+                        and lookup_outcome.status == "miss"
+                        and self._semantic_cache is not None
+                        and self._db_manager is not None
+                    ):
+                        cached_response_obj = ChatCompletionResponse(
+                            id=f"chatcmpl-{request_id[4:]}",
+                            created=int(time.time()),
+                            model=_spec_model,
+                            choices=[
+                                ChatCompletionChoice(
+                                    index=0,
+                                    message=ChatCompletionResponseMessage(
+                                        role="assistant",
+                                        content=stream_text,
+                                    ),
+                                    finish_reason="stop",
+                                )
+                            ],
+                            usage=last_usage or UsageInfo(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+                        )
+                        async with self._db_manager.session_factory() as cache_session:
+                            await self._semantic_cache.store_response(
+                                cache_session,
+                                team_id=team.id,
+                                request_id=request_id,
+                                request=_req,
+                                response=cached_response_obj,
+                                provider=_spec_provider,
+                                model=_spec_model,
+                                original_cost_inr=(
+                                    stream_cost.cost_inr if stream_cost is not None else Decimal("0")
+                                ),
+                                lookup_outcome=lookup_outcome,
+                            )
                     trace_st: TraceStatus = (
                         "success"
                         if final_status == "success"

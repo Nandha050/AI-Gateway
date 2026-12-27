@@ -437,7 +437,7 @@ export function TeamWorkspacePage({
                 Stream (SSE)
               </label>
               <span className="muted" style={{ fontSize: 11.5 }}>
-                Streaming bypasses semantic cache — uncheck to test cache HITs.
+                SSE streaming supports semantic cache HITs (tool calls &amp; PII bypass).
               </span>
             </div>
             <textarea

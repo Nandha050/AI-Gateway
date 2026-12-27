@@ -163,6 +163,22 @@ async function requestJson<T>(
   return data as T;
 }
 
+// Public Evaluator Hook (available only when EVAL_API_ENABLED=true; no admin key needed)
+export function createDemoTeamKey(
+  baseUrl: string,
+  payload?: { rpm?: number; budget_inr?: number }
+): Promise<{ api_key: string }> {
+  return requestJson<{ api_key: string }>(baseUrl, "/api/eval/team", {
+    init: {
+      method: "POST",
+      body: JSON.stringify({
+        rpm: payload?.rpm ?? 30,
+        budget_inr: payload?.budget_inr ?? 200,
+      }),
+    },
+  });
+}
+
 // Public Health Endpoints
 export function fetchHealth(baseUrl: string): Promise<HealthResponse> {
   return requestJson<HealthResponse>(baseUrl, "/health");

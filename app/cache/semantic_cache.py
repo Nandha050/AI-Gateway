@@ -64,8 +64,6 @@ class SemanticCacheService:
         blocked: bool = False,
     ) -> bool:
         """Apply strict safety eligibility rules before consulting or populating cache."""
-        if request.stream:
-            return False
         if request.tools or request.tool_choice is not None:
             return False
         if any(msg.role == "tool" or msg.tool_calls for msg in request.messages):

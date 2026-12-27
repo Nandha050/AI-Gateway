@@ -126,8 +126,44 @@ class CountingProvider(BaseLLMProvider):
             usage=UsageInfo(prompt_tokens=100, completion_tokens=50, total_tokens=150),
         )
 
-    async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[ChatCompletionChunk]:  # type: ignore[name-defined]
-        raise NotImplementedError
+    async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[ChatCompletionChunk]:
+        from app.schemas.chat import (
+            ChatCompletionChunk,
+            ChatCompletionChunkChoice,
+            ChatCompletionDelta,
+        )
+
+        self.calls += 1
+        call_num = self.calls
+        prompt_text = request.messages[-1].content or ""
+
+        async def _gen() -> AsyncIterator[ChatCompletionChunk]:
+            yield ChatCompletionChunk(
+                id=f"chatcmpl-stream-{call_num}",
+                created=1700000000,
+                model=request.model,
+                choices=[
+                    ChatCompletionChunkChoice(
+                        index=0,
+                        delta=ChatCompletionDelta(role="assistant", content=f"Stream #{call_num}: "),
+                    )
+                ],
+            )
+            yield ChatCompletionChunk(
+                id=f"chatcmpl-stream-{call_num}",
+                created=1700000000,
+                model=request.model,
+                choices=[
+                    ChatCompletionChunkChoice(
+                        index=0,
+                        delta=ChatCompletionDelta(content=prompt_text),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=UsageInfo(prompt_tokens=20, completion_tokens=10, total_tokens=30),
+            )
+
+        return _gen()
 
     async def close(self) -> None:
         return None
@@ -256,12 +292,12 @@ async def test_semantic_cache_hit_miss_team_isolation_and_zero_cost(
     assert tb.cache_status == "MISS"
     assert provider.calls == 3
 
-    # 5. Cache bypass for tools, streaming, and PII!
+    # 5. Cache bypass for tools and PII; streaming IS eligible!
     tool_req = req1.model_copy(
         update={"tools": [ToolDefinition(function=FunctionDefinition(name="ping"))]}
     )
     assert cache_svc.is_eligible(tool_req) is False
-    assert cache_svc.is_eligible(req1.model_copy(update={"stream": True})) is False
+    assert cache_svc.is_eligible(req1.model_copy(update={"stream": True})) is True
     assert cache_svc.is_eligible(req1, had_pii=True) is False
 
     # 6. Verify zero provider cost recorded for cache hit + accurate analytics!
@@ -360,3 +396,132 @@ async def test_cache_ttl_expiration_invalidation_and_fail_open(
     async with db_manager.session_factory() as s:
         outcome = await failing_cache.lookup(s, team_id=team.id, request_id="r_err", request=req)
     assert outcome.status == "error"
+
+
+async def test_semantic_cache_streaming_hit_miss_isolation_and_cross_mode(
+    db_manager: DatabaseManager,
+) -> None:
+    settings = Settings(
+        SEMANTIC_CACHE_ENABLED=True,
+        SEMANTIC_CACHE_SIMILARITY_THRESHOLD=0.92,
+        SEMANTIC_CACHE_TTL_SECONDS=3600,
+        USD_TO_INR_RATE=Decimal("84.00"),
+    )
+    embedder = DeterministicEmbeddingProvider(
+        {
+            "what is artificial intelligence": [0.99, 0.14, 0.0, 0.0],
+            "can you explain artificial intelligence": [0.985, 0.17, 0.0, 0.0],
+        }
+    )
+    provider = CountingProvider()
+    registry = ProviderRegistry([provider])
+    catalog = ModelCatalog(
+        [
+            ModelSpec(
+                provider="gemini",
+                model="gemini-3.5-flash-lite",
+                input_price_per_1m=1.0,
+                output_price_per_1m=2.0,
+                estimated_latency_ms=300.0,
+                quality_score=85.0,
+                max_context_tokens=100_000,
+            )
+        ]
+    )
+    cb = CircuitBreaker(backend=InMemoryCircuitBreakerBackend())
+    router = GatewayRouter(registry=registry, catalog=catalog, circuit_breaker=cb)
+    cache_svc = SemanticCacheService(settings=settings, embedding_provider=embedder)
+    cost_svc = CostCalculationService.from_settings(settings, catalog)
+
+    orch = GatewayOrchestrator(
+        registry=registry,
+        catalog=catalog,
+        router=router,
+        retry_policy=RetryPolicy(max_retries=0),
+        circuit_breaker=cb,
+        tool_call_service=ToolCallService(),
+        settings=settings,
+        db_manager=db_manager,
+        cost_service=cost_svc,
+        budget_service=BudgetService(),
+        token_usage_service=TokenUsageService(),
+        semantic_cache=cache_svc,
+        guardrail_engine=GuardrailEngine(),
+        guardrail_audit_service=GuardrailAuditService(),
+    )
+
+    async with db_manager.session_factory() as s:
+        team_a = Team(name="Stream Cache A", slug="stream-cache-a", status="active")
+        team_b = Team(name="Stream Cache B", slug="stream-cache-b", status="active")
+        s.add_all([team_a, team_b])
+        await s.commit()
+        await s.refresh(team_a)
+        await s.refresh(team_b)
+
+    async def _collect(stream_iter) -> list[str]:
+        return [chunk async for chunk in stream_iter]
+
+    # 1. Team A streaming MISS -> stores response in semantic cache
+    req1 = ChatCompletionRequest(
+        model="gemini-3.5-flash-lite",
+        messages=[ChatMessage(role="user", content="What is artificial intelligence?")],
+        stream=True,
+    )
+    iter1, trace1 = await orch.open_stream(req1, team=team_a)
+    chunks1 = await _collect(iter1)
+    assert trace1.cache_status == "MISS"
+    assert provider.calls == 1
+    assert any("Stream #1:" in c for c in chunks1)
+    assert chunks1[-1].strip() == "data: [DONE]"
+
+    # 2. Team A semantically similar streaming query -> instant HIT (provider NOT called!)
+    req2 = ChatCompletionRequest(
+        model="gemini-3.5-flash-lite",
+        messages=[ChatMessage(role="user", content="Can you explain artificial intelligence?")],
+        stream=True,
+    )
+    iter2, trace2 = await orch.open_stream(req2, team=team_a)
+    chunks2 = await _collect(iter2)
+    assert trace2.cache_status == "HIT"
+    assert trace2.selected_provider == "cache"
+    assert trace2.cache_similarity is not None and trace2.cache_similarity >= 0.92
+    assert provider.calls == 1
+    assert any("Stream #1:" in c for c in chunks2)
+    assert chunks2[-1].strip() == "data: [DONE]"
+
+    # 3. Cross-mode: non-streaming request for Team A also hits the streaming-populated cache!
+    req_non_stream = req2.model_copy(update={"stream": False})
+    resp3, trace3 = await orch.complete(req_non_stream, team=team_a)
+    assert trace3.cache_status == "HIT"
+    assert provider.calls == 1
+    assert "Stream #1:" in (resp3.choices[0].message.content or "")
+
+    # 4. Team B isolation: streaming same query MUST MISS for Team B!
+    iter4, trace4 = await orch.open_stream(req1, team=team_b)
+    chunks4 = await _collect(iter4)
+    assert trace4.cache_status == "MISS"
+    assert provider.calls == 2
+    assert any("Stream #2:" in c for c in chunks4)
+
+    # 5. Tool-calling streaming request MUST BYPASS cache!
+    tool_stream_req = req1.model_copy(
+        update={"tools": [ToolDefinition(function=FunctionDefinition(name="ping"))]}
+    )
+    iter5, trace5 = await orch.open_stream(tool_stream_req, team=team_a)
+    await _collect(iter5)
+    assert trace5.cache_status == "BYPASS"
+    assert provider.calls == 3
+
+    # 6. Zero cost + cache_hit accounting recorded for streaming hit
+    async with db_manager.session_factory() as s:
+        hit_rows = (
+            await s.execute(
+                select(UsageRecord).where(
+                    UsageRecord.team_id == team_a.id,
+                    UsageRecord.request_status == "cache_hit",
+                )
+            )
+        ).scalars().all()
+        assert len(hit_rows) == 2
+        assert any(r.is_streaming is True for r in hit_rows)
+        assert all(Decimal(str(r.cost_inr)) == Decimal("0") for r in hit_rows)
