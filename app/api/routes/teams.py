@@ -5,7 +5,8 @@ import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -465,6 +466,34 @@ async def revoke_api_key(
     """Revoke an existing API key."""
     record = await api_key_service.revoke_api_key(key_id)
     return ApiKeyResponse.model_validate(record)
+
+
+class ChaosToggleRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/chaos")
+async def get_chaos_status(request: Request) -> dict[str, Any]:
+    """Return runtime chaos-testing flag (development mode only)."""
+    settings = request.app.state.settings
+    return {
+        "chaos_enabled": bool(settings.tomato_chaos_enabled),
+        "environment": settings.environment,
+    }
+
+
+@router.put("/chaos")
+async def set_chaos_status(
+    payload: ChaosToggleRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Toggle TOMATO_CHAOS_ENABLED in memory for dev testing (never mounted in production)."""
+    settings = request.app.state.settings
+    settings.tomato_chaos_enabled = bool(payload.enabled)
+    return {
+        "chaos_enabled": bool(settings.tomato_chaos_enabled),
+        "environment": settings.environment,
+    }
 
 
 @router.patch(

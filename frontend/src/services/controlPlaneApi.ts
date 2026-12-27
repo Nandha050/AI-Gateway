@@ -341,6 +341,21 @@ export function fetchAdminTraces(
   return requestJson<AdminTraceResponse>(baseUrl, `/internal/traces?${params.toString()}`);
 }
 
+export function fetchChaosStatus(
+  baseUrl: string
+): Promise<{ chaos_enabled: boolean; environment: string }> {
+  return requestJson<{ chaos_enabled: boolean; environment: string }>(baseUrl, "/internal/chaos");
+}
+
+export function setChaosStatus(
+  baseUrl: string,
+  enabled: boolean
+): Promise<{ chaos_enabled: boolean; environment: string }> {
+  return requestJson<{ chaos_enabled: boolean; environment: string }>(baseUrl, "/internal/chaos", {
+    init: { method: "PUT", body: JSON.stringify({ enabled }) },
+  });
+}
+
 // Internal Development-Only Control Plane Endpoints (ENVIRONMENT=development)
 export function createTeamInternal(
   baseUrl: string,

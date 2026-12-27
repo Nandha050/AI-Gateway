@@ -14,7 +14,12 @@ import {
   testGuardrailText,
   updateCacheConfig,
 } from "./services/gatewayApi";
-import type { CreatedApiKeyRecord, TeamRecord } from "./services/controlPlaneApi";
+import {
+  fetchChaosStatus,
+  setChaosStatus,
+  type CreatedApiKeyRecord,
+  type TeamRecord,
+} from "./services/controlPlaneApi";
 import type {
   CacheConfig,
   CacheEntriesResponse,
@@ -207,6 +212,8 @@ export function App() {
   const [stream, setStream] = useState(false);
   const [useTools, setUseTools] = useState(false);
   const [chaosHeader, setChaosHeader] = useState("");
+  const [chaosEnabled, setChaosEnabled] = useState<boolean | null>(null);
+  const [chaosToggling, setChaosToggling] = useState(false);
   const [loading, setLoading] = useState(false);
   const [responseText, setResponseText] = useState("");
   const [toolCalls, setToolCalls] = useState<unknown[] | null>(null);
@@ -403,11 +410,37 @@ export function App() {
   }, [baseUrl, apiKey]);
 
   useEffect(() => {
+    if (route === "tester") {
+      void fetchChaosStatus(baseUrl)
+        .then((res) => setChaosEnabled(res.chaos_enabled))
+        .catch(() => setChaosEnabled(null));
+    }
     if (!apiKey.trim()) return;
     if (route === "usage") void loadUsage(1);
     if (route === "cache") void loadCache();
     if (route === "guardrails") void loadGuardrails();
-  }, [route, apiKey, loadUsage, loadCache, loadGuardrails]);
+  }, [route, baseUrl, apiKey, loadUsage, loadCache, loadGuardrails]);
+
+  async function handleToggleChaos(nextEnabled: boolean) {
+    setChaosToggling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await setChaosStatus(baseUrl, nextEnabled);
+      setChaosEnabled(res.chaos_enabled);
+      setNotice(
+        `Chaos testing mode ${res.chaos_enabled ? "ENABLED" : "DISABLED"} in memory (development only — no .env edit or restart needed).`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Chaos toggle is only available when ENVIRONMENT=development."
+      );
+    } finally {
+      setChaosToggling(false);
+    }
+  }
 
   async function handleSaveCacheConfig(event: React.FormEvent) {
     event.preventDefault();
@@ -737,11 +770,49 @@ export function App() {
                     </select>
                   </label>
                 </div>
-                <label>
-                  Optional X-Tomato-Chaos header
-                  <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" />
-                  <span className="field-hint">Simulates provider failure to test automatic fallback (requires TOMATO_CHAOS_ENABLED=true on backend).</span>
-                </label>
+                <div className="sub-card" style={{ display: "grid", gap: 10 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <div>
+                      <strong style={{ fontSize: 13 }}>Chaos Fallback Testing (Dev Only)</strong>
+                      <div className="field-hint">
+                        Toggle <code>TOMATO_CHAOS_ENABLED</code> in memory without editing <code>.env</code> or restarting Docker.
+                      </div>
+                    </div>
+                    <div className="btn-row">
+                      <Badge tone={chaosEnabled ? "warn" : chaosEnabled === false ? "neutral" : "err"}>
+                        {chaosEnabled === null ? "unavailable" : chaosEnabled ? "CHAOS ON" : "CHAOS OFF"}
+                      </Badge>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${chaosEnabled ? "btn-danger" : "btn-primary"}`}
+                        disabled={chaosToggling || chaosEnabled === null}
+                        onClick={() => void handleToggleChaos(!chaosEnabled)}
+                      >
+                        {chaosToggling
+                          ? "Updating..."
+                          : chaosEnabled
+                            ? "Disable Chaos Mode"
+                            : "Enable Chaos Mode"}
+                      </button>
+                    </div>
+                  </div>
+                  <label>
+                    Optional X-Tomato-Chaos header
+                    <input value={chaosHeader} onChange={(e) => setChaosHeader(e.target.value)} placeholder="fail-provider=gemini" />
+                    <span className="field-hint">Quick presets:</span>
+                  </label>
+                  <div className="btn-row">
+                    <button type="button" className="btn btn-sm" onClick={() => setChaosHeader("fail-provider=gemini")}>
+                      fail-provider=gemini
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => setChaosHeader("fail-provider=groq")}>
+                      fail-provider=groq
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => setChaosHeader("")}>
+                      Clear Header
+                    </button>
+                  </div>
+                </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
                   <label><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream (SSE)</label>
                   <label>

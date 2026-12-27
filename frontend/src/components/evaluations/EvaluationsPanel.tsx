@@ -66,6 +66,23 @@ function detectImportFormat(text: string): "json" | "jsonl" | null {
   return null;
 }
 
+function extractTemplateVariables(versionList: PromptVersionItem[]): string[] {
+  const found = new Set<string>();
+  const re = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g;
+  for (const v of versionList) {
+    for (const msg of v.messages || []) {
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(msg.content || "")) !== null) {
+        found.add(match[1]);
+      }
+    }
+    for (const schemaVar of v.variable_schema || []) {
+      if (schemaVar.required && schemaVar.name) found.add(schemaVar.name);
+    }
+  }
+  return Array.from(found);
+}
+
 export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) {
   const [datasets, setDatasets] = useState<DatasetItem[]>([]);
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
@@ -269,6 +286,35 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
     }
   }
 
+  const requiredVars = extractTemplateVariables(
+    versions.filter((v) => selectedVersionIds.includes(v.id))
+  );
+
+  function loadPromptMatchedSample() {
+    const vars = requiredVars.length > 0 ? requiredVars : ["question"];
+    const sample1: Record<string, string> = {};
+    const sample2: Record<string, string> = {};
+    for (const name of vars) {
+      if (name.toLowerCase().includes("name")) {
+        sample1[name] = "Aarav";
+        sample2[name] = "Priya";
+      } else if (name.toLowerCase().includes("topic")) {
+        sample1[name] = "order status";
+        sample2[name] = "refund policy";
+      } else {
+        sample1[name] = "What is 2+2?";
+        sample2[name] = "What is the capital of India?";
+      }
+    }
+    const lines = [
+      JSON.stringify({ input: sample1, expected_output: "4", expected_keywords: ["4"] }),
+      JSON.stringify({ input: sample2, expected_output: "New Delhi", expected_keywords: ["New Delhi"] }),
+    ].join("\n");
+    setImportFmt("jsonl");
+    setImportContent(lines);
+    onNotice(`Loaded JSONL sample matching prompt variable(s): ${vars.join(", ")}.`);
+  }
+
   return (
     <div style={{ display: "grid", gap: 18 }}>
       <div className="btn-row" style={{ justifyContent: "flex-end" }}>
@@ -336,6 +382,11 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
             <button type="button" className="btn btn-sm" onClick={() => { setImportFmt("json"); setImportContent(SAMPLE_JSON_ARRAY); }}>
               Load JSON Sample
             </button>
+            {requiredVars.length > 0 && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={loadPromptMatchedSample}>
+                Load Sample Matching {requiredVars.join(", ")}
+              </button>
+            )}
             {importDsId && (
               <button type="button" className="btn btn-sm" onClick={() => void handleExport(importDsId)}>
                 Export JSON
@@ -381,8 +432,8 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
           </label>
         </div>
         {versions.length > 0 && (
-          <div>
-            <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Prompt Versions to Compare</div>
+          <div style={{ display: "grid", gap: 8 }}>
+            <div className="muted" style={{ fontSize: 12 }}>Prompt Versions to Compare</div>
             <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
               {versions.map((v) => (
                 <label key={v.id}>
@@ -399,6 +450,22 @@ export function EvaluationsPanel({ baseUrl, apiKey, onError, onNotice }: Props) 
                 </label>
               ))}
             </div>
+            {requiredVars.length > 0 && (
+              <div className="banner banner-info" style={{ fontSize: 12.5 }}>
+                <span>
+                  Selected prompt version(s) require dataset <code>input</code> key(s):{" "}
+                  {requiredVars.map((v, i) => (
+                    <React.Fragment key={v}>
+                      <code>{v}</code>
+                      {i < requiredVars.length - 1 ? ", " : ""}
+                    </React.Fragment>
+                  ))}
+                  . Missing keys cause <code>Missing required prompt variable</code>. Use{" "}
+                  <strong>Load Sample Matching…</strong> above or update your prompt template to use{" "}
+                  <code>{"{{question}}"}</code>.
+                </span>
+              </div>
+            )}
           </div>
         )}
         <div className="grid-2" style={{ gap: 12 }}>
